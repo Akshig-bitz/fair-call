@@ -3,218 +3,624 @@
 Text in, text out. It knows nothing about phones, so the same call can be typed
 in a terminal (play.py) or spoken through Twilio (server.py).
 
-This is solo mode: the caller is real, and two pretend housemates answer for
+This is solo mode: the caller is real, and two pretend flatmates answer for
 themselves in the background.
+
+Three rules keep a call from going wrong:
+  - Nobody gets stuck. After two misses it moves on, or ends kindly.
+  - The list changes only when the caller asks, and it says exactly what changed.
+  - Changing the list keeps every answer that still makes sense.
 """
-import re
+from copy import deepcopy
 
 import numpy as np
 
 from engine import FairSplit
-from listen import _clean, _command, understand, which_item
+from listen import Heard, alike, hear, known
 
 YOU = "You"
-HOUSEMATES = ["Riya", "Kabir"]
+FLATMATES = ["Riya", "Kabir"]
 EXAMPLE = ["fridge", "desk", "sofa", "bicycle", "kettle", "lamp"]
 FEWEST, MOST = 3, 9
 MOST_QUESTIONS = 14
 
+GREETING = ("Hi, this is Fair Call. I'm an automated helper, and I split things so nobody feels cheated. "
+            "Let's say you're moving out, and I'll play your two flatmates, Riya and Kabir. "
+            "So, what do you all need to share? Or say example, and I'll pick.")
+ANYTHING_ELSE = "Want to hear why it's fair, or change anything?"
+NODS = ["Got it.", "Okay.", "Makes sense.", "Alright.", "Good to know."]
+OPENERS = ["Would you rather have", "And what about", "How about", "Which would you pick,"]
+NO_MONEY = "I can only split objects, not money or bills."
+ALOUD = {"tv": "TV", "ac": "AC", "pc": "PC"}
+
+# Asides: we answer them, then go back to whatever we were asking.
+ASIDES = {"hello", "hear_me", "still_here", "wait", "fragment", "repeat", "read_list"}
+# What people say while we're saying goodbye. Anything else means they're not done yet.
+PARTING = {"goodbye", "done", "yes", "no", "hello", "still_here", "hear_me", "repeat", "fragment", "unsure"}
+
+ABOUT = {
+    "ask_who": "I'm Fair Call, an automated helper, not a real person.",
+    "ask_flatmates": "Riya and Kabir are pretend. I answer for them, so you can try this on your own.",
+    "ask_how": "I ask you a few this-or-that questions, ask the others too, and then suggest a split "
+               "I can prove is fair.",
+    "ask_long": "It's quick, just a few short questions.",
+    "ask_private": "I don't keep a recording, and I won't tell the others what you say. But an AI service helps me "
+                   "understand you, so please don't share anything private.",
+    "ask_legal": "No, it's only a suggestion, not legal advice.",
+    "ask_cost": "I don't charge anything, though your phone company might.",
+}
+
 
 def listing(things):
-    things = [f"the {t}" for t in sorted(things)]
+    """ "the fan, the lamp and the TV" """
+    things = ["the " + " ".join(ALOUD.get(w, w) for w in t.split()) for t in things]
     if len(things) < 2:
         return "".join(things) or "nothing"
     return ", ".join(things[:-1]) + " and " + things[-1]
-
-
-def tidy(names):
-    """Clean, short, different names."""
-    out = []
-    for name in names:
-        name = re.sub(r"[^a-z0-9 '-]", "", name.lower()).strip()
-        name = re.sub(r"^(and |also |the |an? |my |our |we have |there'?s )+", "", name).strip()
-        if name and name not in out and len(name) <= 30:
-            out.append(name)
-    return out
 
 
 class Conversation:
     def __init__(self, ai=None, seed=None):
         self.ai = ai
         self.rng = np.random.default_rng(seed)
-        self.stage = "things"
+        self.stage = "things"  # then confirm, favourite, question and wrap
         self.done = False
-        self.engine = self.split = self.question = None
         self.things, self.tastes = [], {}
-        self.asked = self.misses = 0
-        self.last = (
-            "Hi, this is Fair Call, an automated helper for sharing things out fairly. "
-            "Say you're moving out of a flat with two housemates. I'll play them, Riya and Kabir. "
-            f"Tell me {FEWEST} to {MOST} things you all need to split, or say example and I'll pick some.")
+        self.engine = self.split = self.question = self.previous = None
+        self.asked = 0
+        self.misses = 0        # replies in a row we couldn't use
+        self.lost = 0          # questions in a row we had to give up on
+        self.waiting = None    # what we've asked about the list, like ("add", None)
+        self.added = []        # what we just added, so "no, a lamp" can put it right
+        self.explained = self.compared_sets = self.reasked = self.pausing = False
+        self.heard = None      # what we took their last sentence to mean
+        self._before = None    # the moment before their last sentence, and that sentence
 
     @property
     def greeting(self):
-        return self.last
+        return GREETING
 
-    def reply(self, said):
-        """What the agent says next."""
-        if self.done:
-            return ""
-        answer = getattr(self, "_" + self.stage)(said)
-        if not self.done:
-            self.last = answer
-        return answer
+    # ---- hearing a reply
+
+    def reply(self, said, cut_off=False, continued=False):
+        """What the agent says next.
+
+        cut_off:   they spoke over us before hearing our question, so this can't
+                   be an answer to it
+        continued: they hadn't finished talking, so this belongs to what they
+                   said just before. We go back and take both parts together.
+        """
+        if continued and self._before:
+            moment, start = self._before
+            self.__dict__.update(moment)
+            said = f"{start} {said}"
+        elif self.done:
+            heard = hear(said, self.stage, self.things, self.question, self.previous)
+            if heard is None or heard.kind in PARTING:
+                return ""
+            self.done = False  # "wait, one more thing"
+        self._before = (self._moment(), said)
+        self.heard = self._understand(said)
+        return self._respond(self.heard, cut_off)
+
+    def recover(self):
+        """Something broke. Go back to before their last sentence, and ask again."""
+        if self._before:
+            self.__dict__.update(self._before[0])
+        self._before = None
+        return "Sorry, I lost my train of thought. " + self.current()
+
+    def _moment(self):
+        """A copy of everything that can change, so we can come back to this point."""
+        now = {k: v for k, v in self.__dict__.items() if k not in ("ai", "_before")}
+        return now | {"things": list(self.things), "added": list(self.added), "rng": deepcopy(self.rng),
+                      "tastes": {name: dict(taste) for name, taste in self.tastes.items()},
+                      "engine": self.engine.copy() if self.engine else None}
+
+    def _understand(self, said):
+        """Simple rules first, because they're instant. The AI helps when they aren't sure."""
+        heard = hear(said, self.stage, self.things, self.question, self.previous, self.waiting, self.added)
+        if self.ai and (heard is None or not heard.sure):
+            heard = self.ai.hear(said, self.stage, self.things, self.question, self.waiting, self.current()) or heard
+        return heard or Heard("unclear")
+
+    def _respond(self, heard, cut_off):
+        self.added, self.pausing = [], False
+        # If we'd asked what to change, that question is over now, unless this was only an aside.
+        waiting, self.waiting = self.waiting, None
+        if heard.kind in ASIDES or heard.kind in ABOUT:
+            self.waiting = waiting
+        if cut_off and not waiting and not self.reasked and self._too_early(heard):
+            self.reasked = True
+            return self._ask_properly()
+        self.reasked = False
+        if heard.kind in ABOUT:
+            return f"{ABOUT[heard.kind]} {self.current()}"
+        if heard.kind == "unclear" and waiting:
+            return self._unclear_change(waiting)
+        # Some replies mean the same thing all through the call. The rest depend on where we are.
+        anywhere = getattr(self, "_on_" + heard.kind, None)
+        return anywhere(heard) if anywhere else getattr(self, "_at_" + self.stage)(heard)
+
+    def _miss(self):
+        self.misses += 1
+        return self.misses
+
+    def _understood(self):
+        self.misses = self.lost = 0
+
+    # ---- speaking over us
+
+    def _too_early(self, heard):
+        """They spoke before hearing the question, and this sounds like an answer to it."""
+        answers = {"favourite": ("pick", "which", "unsure"), "question": ("a", "b", "same", "unsure", "elsewhere")}
+        return self.stage != "wrap" and (
+            heard.kind == "unclear" or heard.kind in answers.get(self.stage, ()))
+
+    def _ask_properly(self):
+        if self.stage == "things" and not self.things:
+            return (f"Sure. Just tell me {FEWEST} to {MOST} things you need to share, "
+                    "or say example and I'll pick some.")
+        if self.stage in ("things", "confirm"):
+            return "Go on. " + self.current()
+        if self.stage == "favourite":
+            return f"Sorry, let me ask that properly. Which would you most hate to lose: {listing(self.things)}?"
+        return "Sorry, let me ask that properly. " + self._wording()
+
+    # ---- things people can say at any point
+
+    def current(self):
+        """The question we're waiting on, in as few words as possible."""
+        if self.waiting:
+            how, target = self.waiting
+            if target:
+                return f"What should it be instead of {listing([target])}?"
+            return {"add": "What should I add?", "remove": "Which one should I take off?",
+                    "clear": "Do you want me to clear the whole list?"}.get(how, "What should I change?")
+        if self.stage == "things":
+            return "What else do you need to share?" if self.things else "So, what do you all need to share?"
+        if self.stage == "confirm":
+            return "Is the list right?"
+        if self.stage == "favourite":
+            return "Which one would you most hate to lose?"
+        if self.stage == "wrap":
+            return ANYTHING_ELSE
+        q = self.question
+        if q.offer:
+            return f"So, would you keep {self._the(q.a)}, or swap for {self._the(q.b)}?"
+        return f"So, {self._the(q.a)}, or {self._the(q.b)}?"
+
+    def _on_hello(self, heard):
+        if self.stage == "things" and not self.things:
+            return ("Hi there! Nice to meet you. So, what do you all need to share? "
+                    "For example, a fridge, a sofa and a lamp.")
+        return "Hi, I'm still here. " + self.current()
+
+    def _on_hear_me(self, heard):
+        return "Yes, I'm here, and I can hear you. " + self.current()
+
+    def _on_still_here(self, heard):
+        return "Great. " + self.current()
+
+    def _on_wait(self, heard):
+        self.pausing = True  # server.py gives them longer before checking on them
+        return "Sure, take your time."
+
+    def _on_fragment(self, heard):
+        return self.current()
+
+    def _on_money(self, heard):
+        return f"{NO_MONEY} You could divide those equally yourselves. {self.current()}"
+
+    def _on_repeat(self, heard):
+        if self.waiting:
+            return self.current()
+        if self.stage == "wrap":
+            return f"Of course. {self._result()} Anything else?"
+        if self.stage == "question":
+            return self._simpler()
+        if self.stage == "favourite":
+            return f"Out of {listing(self.things)}, which one would you most hate to lose?"
+        if self.stage == "confirm":
+            return f"I have {listing(self.things)}. Is that right?"
+        if self.things:
+            return f"So far I have {listing(self.things)}. {self.current()}"
+        return "I help people split shared things fairly. So, what do you all need to share? Or say example, and I'll pick some."
+
+    def _on_restart(self, heard):
+        return self._start("Sure, let's go again.")
+
+    def _on_goodbye(self, heard):
+        if self.stage == "wrap":
+            return self._thanks()
+        return self._finish("No problem. Nothing has been decided. Take care.")
 
     def _finish(self, text):
         self.done = True
         return text
 
-    def _goodbye(self):
-        return self._finish("No problem. Nothing has been decided. Take care.")
+    # ---- the list
 
-    # ---- what are we sharing?
+    def _the(self, names):
+        """These things, in the order the caller gave them."""
+        return listing(sorted(names, key=lambda t: self.things.index(t) if t in self.things else len(self.things)))
 
-    def _things(self, said):
-        text = _clean(said)
-        if re.search(r"\bexamples?\b", text):
-            return self._start(EXAMPLE)
-        if len(text.split()) <= 4 and _command(text) == "stop":
-            return self._goodbye()
-        if len(text.split()) <= 5 and _command(text) == "repeat":
-            return self.last
-        found = self.ai.things(said) if self.ai else None
-        if found is None:
-            found = re.split(r",|\band\b|\.", text)
-        found = tidy(found)
-        if not FEWEST <= len(found) <= MOST:
-            return (f"I heard {len(found)} thing{'s' * (len(found) != 1)}, and I need {FEWEST} to {MOST}. "
-                    "Could you list them all again? Or just say example.")
-        self.things = found
-        self.stage = "confirm"
-        return f"I heard {listing(found)}. Did I get that right?"
+    def _on_read_list(self, heard):
+        if not self.things:
+            return "I don't have anything on the list yet. " + self.current()
+        return f"Sure. It's {listing(self.things)}. {self.current()}"
 
-    def _confirm(self, said):
-        text = _clean(said)
-        if re.search(r"\b(no|nope|not|wrong|missed|forgot|isn'?t)\b", text):
-            self.stage = "things"
-            return "Sorry about that. Please list everything once more."
-        if re.search(r"\b(yes|yeah|yep|yup|right|correct|sure|okay|ok|perfect|good)\b", text):
-            return self._start(self.things)
-        if _command(text) == "stop":
-            return self._goodbye()
-        return f"Just checking the list: {listing(self.things)}. Is that right, yes or no?"
+    def _on_clear(self, heard):
+        if heard.how != "sure":  # never throw the list away because of one sentence, we may have misheard it
+            self.waiting = ("clear", None)
+            return self.current()
+        self._understood()
+        self.things, self.stage = [], "things"
+        self.engine = self.split = self.question = self.previous = None
+        return "Okay, let's start the list again. What do you all need to share?"
 
-    def _start(self, things):
-        self.things = list(things)
-        self.engine = FairSplit([YOU, *HOUSEMATES], self.things, seed=int(self.rng.integers(1 << 30)))
-        for name in HOUSEMATES:
-            self.tastes[name] = dict(zip(self.things, self.rng.dirichlet(np.ones(len(self.things)))))
+    def _on_change(self, heard):
+        """They want to change the list but haven't said how, so ask."""
+        if self.stage == "things" and heard.how in ("", "add"):
+            return "Sure. What else do you need to share?"
+        target = heard.things[0] if heard.how == "replace" and heard.things else None
+        self.waiting = (heard.how or "change", target)
+        if heard.how == "remove" and len(heard.things) > 1:
+            return f"Which one should I take off, {' or '.join(listing([t]) for t in heard.things)}?"
+        return "Sure. " + self.current()
+
+    def _on_list_ok(self, heard):
+        if self._miss() > 2:  # we keep misunderstanding each other, so move on
+            return getattr(self, "_at_" + self.stage)(Heard("unclear"))
+        return "Okay, the list stays as it is. " + self.current()
+
+    def _on_never_mind(self, heard):
+        self._understood()
+        if self.stage == "confirm":
+            return self._start("Okay, we'll keep it as it is.")
+        return "Okay, we'll keep it as it is. " + self.current()
+
+    def _unclear_change(self, waiting):
+        """We asked what to change and couldn't follow the answer. Ask once more, then move on."""
+        if self._miss() == 1:
+            self.waiting = waiting
+            return f"Sorry, I didn't catch that. {self.current()} Or say never mind."
+        self.misses = 0
+        if self.stage == "confirm":
+            return self._start("Let's go with the list we have. You can change it later.")
+        return "Let's leave the list for now. " + self.current()
+
+    def _on_edit(self, heard):
+        """Change the list, say exactly what changed, and carry on from where we were."""
+        self._understood()
+        new = [t for t in dict.fromkeys(heard.add) if t not in self.things]
+        old = [t for t in self.things if t in heard.remove and t not in heard.add]  # never lose what they asked for
+        said, renamed = [], {}
+        if len(new) == len(old) == 1:
+            things = [new[0] if t == old[0] else t for t in self.things]
+            if alike(new[0], old[0]) >= 0.8 or not known(old[0]):
+                renamed = {old[0]: new[0]}  # we misheard it, so what they told us about it still counts
+            said.append(f"Okay, {listing(new)} instead of {listing(old)}.")
+        else:
+            room = MOST - len(self.things) + len(old)
+            new, extra = new[:room], new[room:]
+            spare = len(self.things) + len(new) - FEWEST if self.stage != "things" else len(old)
+            old, kept = old[:max(0, spare)], old[max(0, spare):]
+            things = [t for t in self.things if t not in old] + new
+            done = [f"added {listing(new)}"] * bool(new) + [f"taken off {listing(old)}"] * bool(old)
+            if done:
+                said.append(f"Okay, I've {' and '.join(done)}.")
+            if extra:
+                said.append(f"I can only handle {MOST} things, so I've left out {listing(extra)}.")
+            if kept:
+                said.append(f"I need at least {FEWEST} things, so I've kept {listing(kept)}.")
+        if heard.money:
+            said.append(NO_MONEY)
+        already = [t for t in heard.add if t in self.things and t not in new]
+        if already and things == self.things:
+            said.append(f"I already have {listing(already)}.")
+        if heard.missing:
+            said.append(f"I can't find {listing(heard.missing)} on the list.")
+        if things == self.things:
+            return " ".join(said + [self.current()])
+        self._set_things(things, renamed)
+        self.added = new
+        return self._carry_on(" ".join(said))
+
+    def _on_things(self, heard):
+        """They named several things at once: a first list, or the whole list again."""
+        if self.stage == "things":
+            return self._take(heard)
+        if set(heard.things) == set(self.things):
+            same = "That's the same list, and the order doesn't matter."
+            return self._start(same) if self.stage == "confirm" else f"{same} {self.current()}"
+        if self.stage == "confirm" and len(heard.things) >= FEWEST:
+            self.things = []
+            return self._take(heard)
+        return self._on_edit(Heard("edit", add=heard.things, money=heard.money,
+                                   remove=[t for t in self.things if t not in heard.things]))
+
+    def _set_things(self, things, renamed=None):
+        """Swap in the new list, keeping the answers that still make sense."""
+        renamed = renamed or {}
+        self.things, self.split = things, None
+        for name, taste in self.tastes.items():
+            taste = {renamed.get(t, t): value for t, value in taste.items()}
+            self.tastes[name] = {t: taste.get(t, float(self.rng.exponential())) for t in things}
+        if self.engine:
+            self.engine = self.engine.with_items(things, renamed)
+        self.previous = None
+        self.asked = min(self.asked, MOST_QUESTIONS - 6)  # leave room to ask about what's new
+
+    def _carry_on(self, opening):
+        if self.stage == "things":
+            return self._so_far(opening)
+        if self.stage == "confirm":
+            return f"{opening} Is that everything?"
+        if self.stage == "favourite":
+            return f"{opening} So, which one would you most hate to lose?"
+        return self._next(opening)
+
+    # ---- where we are: collecting the list
+
+    def _at_things(self, heard):
+        if heard.kind == "example":
+            return self._show_example("Okay,")
+        if heard.kind == "no":
+            return "Sure, go on. What else is there?"
+        tries = self._miss()
+        if tries >= 3 and not (heard.kind == "unclear" and self.things):
+            return self._show_example("Let me show you with an example instead.")
+        if heard.kind == "yes" and self.things:
+            return (f"I need at least {FEWEST} things to make it worth splitting, and I have {listing(self.things)}. "
+                    "Is there anything else you share, even something small?")
+        if heard.kind in ("yes", "unsure"):
+            return "That's okay. Name a few things you share, or just say example and I'll pick some."
+        if tries >= 5:
+            return self._bad_line()
+        if self.things:
+            return f"So far I have {listing(self.things)}. What else is there?"
+        if tries == 1:
+            return "Sorry, I didn't catch that. Tell me what you share, like a fridge, a sofa and a lamp."
+        return "I'm still not getting it, sorry. Let's go one at a time. What's the first thing you share?"
+
+    def _take(self, heard):
+        """Add what they named, and read it back once we have enough."""
+        self._understood()
+        note = f"{NO_MONEY} So I've left out {listing(heard.money)}. " if heard.money else ""
+        things = list(dict.fromkeys(self.things + heard.things))
+        self.things, extra = things[:MOST], things[MOST:]
+        if extra:
+            self.stage = "confirm"
+            return (f"{note}That's {len(things)} things, and I can only handle {MOST}, so I've left out "
+                    f"{listing(extra)}. Is that okay? You can also swap one for another.")
+        return self._so_far(note.strip())
+
+    def _so_far(self, opening=""):
+        if len(self.things) >= FEWEST:
+            self.stage = "confirm"
+            text = f"So that's {listing(self.things)}. Right?"
+        elif self.things:
+            text = f"So far I have {listing(self.things)}. I need at least {FEWEST}, so what else is there?"
+        else:
+            text = "Which things do you need to share? For example, a fridge, a sofa and a lamp."
+        return f"{opening} {text}".strip()
+
+    def _show_example(self, opening):
+        self.things = list(EXAMPLE)
+        return self._start(f"{opening} let's say it's {listing(EXAMPLE)}." if opening.endswith(",") else
+                           f"{opening} Say you share {listing(EXAMPLE)}.")
+
+    # ---- where we are: checking the list
+
+    def _at_confirm(self, heard):
+        if heard.kind == "yes":
+            return self._start()
+        if heard.kind == "no":
+            self.waiting = ("change", None)
+            return "Okay, what should I change?"
+        if self._miss() == 1:
+            return "Sorry, I missed that. Is the list right, or should I change something?"
+        return self._start("Let's go with that list for now.")
+
+    def _start(self, opening="Perfect."):
+        """Begin the questions."""
+        self._understood()
+        self.question = self.split = self.previous = None
+        self.explained = self.compared_sets = False
+        self.asked = 0
+        self.engine = FairSplit([YOU, *FLATMATES], self.things, seed=int(self.rng.integers(1 << 30)))
+        for name in FLATMATES:
+            before = self.tastes.get(name, {})
+            self.tastes[name] = {t: before.get(t, float(self.rng.exponential())) for t in self.things}
             self.engine.favourite(name, max(self.things, key=self.tastes[name].get))
         self.stage = "favourite"
-        return (f"Great. We're sharing {listing(self.things)}. I won't tell the others what you say. "
-                "If you're not sure about something, just say so. "
-                "First, which one thing would you most hate to lose?")
+        return (f"{opening} I won't tell the others what you pick, and you can change the list any time. "
+                "So, which one would you most hate to lose?")
 
-    # ---- questions
+    # ---- where we are: the one thing they'd hate to lose
 
-    def _favourite(self, said):
-        picked = which_item(said, self.things)
-        if picked == "stop":
-            return self._goodbye()
-        if picked == "repeat":
-            return self.last
-        if picked in self.things:
-            self.engine.favourite(YOU, picked)
-            return self._next(f"The {picked}, got it.")
-        self.misses += 1
-        if picked in ("skip", "same") or self.misses >= 2:
+    def _at_favourite(self, heard):
+        if heard.kind == "pick" and heard.things:
+            self._understood()
+            self.engine.favourite(YOU, heard.things[0])
+            return self._next(f"{listing(heard.things).capitalize()}, okay.")
+        if heard.kind == "why":
+            return "It tells me what matters most to you. " + self.current()
+        if heard.kind == "undo":
+            return "There's nothing to change yet. " + self.current()
+        if heard.kind == "unsure" or self._miss() > 1:
             self.misses = 0
             return self._next("That's fine, let's try easier questions.")
-        return f"Sorry, just one of these: {listing(self.things)}. Which would you most hate to lose?"
+        if heard.kind == "which":
+            return f"Which one do you mean, {' or '.join(listing([t]) for t in heard.things)}?"
+        if heard.missing:
+            return f"I can't find {listing(heard.missing)} on the list. Which of yours would you most hate to lose?"
+        return "Sorry, I need just one of them. Which would you hate to lose most?"
 
-    def _meaning(self, said):
-        # Short replies are safe for simple rules. Longer ones need real understanding.
-        quick = understand(said, self.question)
-        if self.ai and (quick is None or len(said.split()) > 6):
-            return self.ai.meaning(said, self.question) or (quick if quick in ("a", "b") else None)
-        return quick
+    # ---- where we are: "this or that?"
 
-    def _question(self, said):
-        q, meaning = self.question, self._meaning(said)
-        if meaning == "stop":
-            return self._goodbye()
-        if meaning == "repeat":
-            return self._wording()
-        if meaning == "why":
+    def _at_question(self, heard):
+        q = self.question
+        if heard.kind == "why":
             return "Because your answer changes who gets what. " + self._wording()
-        if meaning == "undo":
-            self.misses = 0
-            return self._next("Okay, I've dropped your last answer."
-                              if self.engine.undo(YOU) else "There's nothing to undo yet.")
-        if meaning is None:
-            self.misses += 1
-            if self.misses < 3:
-                return f"Sorry, I want to get this right. Would you rather have {listing(q.a)}, or {listing(q.b)}?"
-            meaning = "skip"
-        self.misses = 0
-        self.asked += 1
-        self._record(q, meaning)
-        return self._next({"a": f"Okay, {listing(q.a)}.", "b": f"Okay, {listing(q.b)}.",
-                           "same": "Okay, about the same.", "skip": "That's fine, we'll skip it."}[meaning])
+        if heard.kind == "undo":
+            return self._undo(heard.things)
+        if heard.kind not in ("a", "b", "same", "unsure"):
+            return self._unclear_answer(heard)
+        self._understood()
+        self._answer(heard.kind)
+        if heard.kind == "same":
+            return self._next("Fair enough, about the same.")
+        if heard.kind == "unsure":
+            return self._next("No worries, let's skip that one.")
+        # Only say their choice back when the AI worked it out, so they can catch a mistake.
+        return self._next(f"So, {self._the(q.a if heard.kind == 'a' else q.b)}." if heard.by_ai else
+                          NODS[self.asked % len(NODS)])
 
-    def _record(self, q, meaning):
-        if meaning == "a":
+    def _unclear_answer(self, heard):
+        q, tries = self.question, self._miss()
+        if tries == 1 and heard.kind == "elsewhere":
+            return f"I heard {listing(heard.things)}, but it's just between these two. {self.current()}"
+        if tries == 1 and q.offer:
+            return f"Sorry, I missed that. You'd have {self._the(q.a)}. Would you keep that, or swap for {self._the(q.b)}?"
+        if tries == 1:
+            return f"Sorry, I missed that. {self._the(q.a).capitalize()}, or {self._the(q.b)}?"
+        if tries == 2:
+            return "I'm still not catching it, sorry. " + (
+                "Say or press one to keep yours, or two to swap." if q.offer else
+                f"Say or press one for {self._the(q.a)}, or two for {self._the(q.b)}.")
+        self.misses, self.lost = 0, self.lost + 1
+        if self.lost >= 2:
+            return self._bad_line()
+        self._answer("unsure")
+        return self._next("No worries, let's skip that one.")
+
+    def _bad_line(self):
+        return self._finish("I'm having trouble hearing you on this line, so let's stop here. Nothing has been decided. "
+                            "Please ring back from somewhere quieter. Take care.")
+
+    def _answer(self, kind):
+        """Remember the caller's answer to the question we're on."""
+        self._record(self.question, kind)
+        self.previous = self.question
+        self.asked += 1
+
+    def _record(self, q, kind):
+        if kind == "a":
             self.engine.prefers(q.person, q.a, q.b)
-        elif meaning == "b":
+        elif kind == "b":
             self.engine.prefers(q.person, q.b, q.a)
-        elif meaning == "same":
+        elif kind == "same":
             self.engine.same(q.person, q.a, q.b)
         else:
             self.engine.skip(q)
 
+    def _undo(self, instead=()):
+        """Take back their last answer. If they told us the right one, use it. Otherwise ask again."""
+        q = self.previous
+        if not self.engine or not self.engine.undo(YOU):
+            return "There's nothing to change yet. " + self.current()
+        self._understood()
+        self.previous = self.split = None
+        self.asked = max(0, self.asked - 1)
+        if q is None and not self.engine.history[YOU]:  # it was their favourite
+            self.stage = "favourite"
+            return "Sure. Which one would you most hate to lose?"
+        if q is None:
+            return self._next("Sure, I've dropped your last answer.")
+        self.question, self.stage = q, "question"
+        in_a, in_b = set(instead) & q.a, set(instead) & q.b
+        if bool(in_a) != bool(in_b):
+            self._answer("a" if in_a else "b")
+            return self._next(f"Sorry, {self._the(in_a or in_b)} then.")
+        return "Sure, let's redo that one. " + self._wording()
+
     def _next(self, opening):
-        """Let the pretend housemates answer, then ask the caller or give the result."""
+        """Let the pretend flatmates answer, then ask the caller or give the result."""
         self.stage = "question"
         while True:
-            split, q = self.engine.step()
+            try:
+                split, q = self.engine.step()
+            except ValueError:  # their answers can't all be true at once, so leave out the latest
+                self.engine.undo(YOU)
+                if self.previous:
+                    self.engine.skip(self.previous)
+                self.previous = None
+                opening = "Hmm, that doesn't fit with what you said before, so I'll leave it out."
+                continue
             if split:
-                self.split = split
-                return self._finish(opening + " " + self._result())
+                self.split, self.stage, self.misses, self.explained = split, "wrap", 0, False
+                return f"{opening} {self._result()} {ANYTHING_ELSE}"
             if q is None or self.asked >= MOST_QUESTIONS:
-                return self._finish(
-                    opening + " I couldn't find a split I can prove is fair from what I've heard, "
-                    "so I won't pretend to. This one needs a person to help. Take care.")
+                return self._finish(f"{opening} I couldn't find a split I can prove is fair from what I've heard, "
+                                    "so I won't pretend to. This one needs a person to help. Take care.")
             if q.person == YOU:
                 self.question = q
-                return opening + " " + self._wording()
+                return f"{opening} {self._wording()}"
             taste = self.tastes[q.person]
             a, b = (sum(taste[t] for t in side) for side in (q.a, q.b))
             self._record(q, "a" if a >= b else "b")
 
     def _wording(self):
+        q, note = self.question, ""
+        if len(q.a) + len(q.b) > 2 and not self.compared_sets:
+            self.compared_sets = True  # say this once, so sets don't come out of nowhere
+            note = "You'll probably get a few things, so now I'll compare small sets. "
+        if q.offer:
+            return (f"{note}Say you got {self._the(q.a)}, and someone else got {self._the(q.b)}. "
+                    "Would you keep yours, or swap?")
+        opener = OPENERS[0] if note else OPENERS[self.asked % len(OPENERS)]
+        return f"{note}{opener} {self._the(q.a)}, or {self._the(q.b)}?"
+
+    def _simpler(self):
         q = self.question
         if q.offer:
-            return (f"Suppose you got {listing(q.a)}. Would you be happy with that, "
-                    f"or would you rather have {listing(q.b)}?")
-        openers = ["Would you rather have", "And between these:", "What about", "Which matters more to you:"]
-        return f"{openers[self.asked % len(openers)]} {listing(q.a)}, or {listing(q.b)}?"
+            return (f"Imagine you end up with {self._the(q.a)}, and someone else gets {self._the(q.b)}. "
+                    "If you could trade, would you? Just say keep, or swap.")
+        return f"I'm asking which you'd rather end up with: {self._the(q.a)}, or {self._the(q.b)}?"
 
-    # ---- the result, explained from the caller's own answers
+    # ---- where we are: they've heard the result
 
     def _result(self):
-        lines = [f"Here's a split I can prove is fair. You get {listing(self.split[YOU])}."]
+        """Short on purpose. The reasons come if they ask why."""
+        shares = [f"{name} gets {self._the(self.split[name])}" for name in FLATMATES]
+        return (f"I've got a split I can prove is fair. You get {self._the(self.split[YOU])}. "
+                f"{shares[0]}, and {shares[1]}. Nothing's final unless everyone agrees.")
+
+    def _at_wrap(self, heard):
+        if heard.kind in ("done", "no"):
+            return self._thanks()
+        if heard.kind == "why" or (heard.kind == "yes" and not self.explained):
+            self._understood()
+            self.explained = True
+            return f"{self._explain()} Is there anything else you'd like to ask or change?"
+        if heard.kind == "yes":
+            return "Sure. What would you like to know, or change?"
+        if heard.kind == "undo":
+            return self._undo(heard.things)
+        if heard.kind == "disagree":
+            self._understood()
+            return ("That's completely okay, nothing is final. I can change your last answer, "
+                    "or start the questions over. Which would you like?")
+        tries = self._miss()
+        if tries == 1:
+            return "Sorry, I didn't catch that. You can ask why, change an answer, or say goodbye."
+        return "Do you want to hear why it's fair, or are we done?" if tries == 2 else self._thanks()
+
+    def _thanks(self):
+        return self._finish("You're welcome. I hope it goes smoothly with the others. "
+                            "Thanks for calling Fair Call. Goodbye!")
+
+    def _explain(self):
+        """Why this is fair, in the caller's own terms."""
+        lines = ["By fair I mean this: if you took any one thing out of someone else's share, "
+                 "you wouldn't want to swap with them."]
         for reason in self.engine.reasons(self.split, YOU):
-            other, theirs = reason["other"], self.split[reason["other"]]
-            line = f"{other} gets {listing(theirs)}."
-            told = " and ".join(f"{listing(f.better)} over {listing(f.worse)}" for f in reason["facts"][:2])
-            if theirs and reason["kind"] == "prefers own":
-                line += " Going by your own answers, yours is at least as good to you."
-            elif reason["kind"] == "within one item":
-                line += " You might like that a bit more, but take any one thing out and yours is at least as good."
-            elif theirs:
-                line += " You may have wanted that, but one thing can't be shared."
-            if told and theirs:
-                line += f" You told me you'd pick {told}."
-            lines.append(line)
-        lines.append("It's only a suggestion, and it's final only if everyone agrees. Thanks for calling Fair Call!")
+            told = " and ".join(f"{self._the(f.better)} over {self._the(f.worse)}" for f in reason["facts"][:3])
+            if told:
+                lines.append(f"With {reason['other']}, I know that because you'd pick {told}.")
+            elif len(self.split[reason["other"]]) == 1:
+                lines.append(f"{reason['other']} only has one thing, so without it there's nothing to envy.")
+        lines.append("The others answered questions too, and it's fair by their answers as well.")
         return " ".join(lines)

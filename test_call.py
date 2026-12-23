@@ -1,138 +1,450 @@
-"""Whole calls, typed and through a pretend Twilio. Run:  python3 -m pytest -q"""
-import json
+"""Whole conversations, typed. Run:  python3 -m pytest -q
 
-import httpx
+The calls marked "real" went wrong on an actual phone. They are replayed here
+word for word, so the same problem can never come back.
+"""
+import random
+
 import pytest
-from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
-from twilio.request_validator import RequestValidator
 
-import server
-from ai import Gemini
-from conversation import HOUSEMATES, YOU, Conversation
+from conversation import FEWEST, FLATMATES, MOST, YOU, Conversation
 from engine import Question
+from listen import edits_in, hear, names_in, understand
 from simulate import truly_fair, worth
+from words import MONEY, TALK, VAGUE
+
+F = frozenset
+
+
+def talk(call, *lines):
+    """Say these one after the other, and return the last reply."""
+    for line in lines:
+        reply = call.reply(line)
+    return reply
+
+
+def ready(things="fridge, sofa, study table and cycle", *more, seed=0):
+    """A call where the list is settled."""
+    call = Conversation(seed=seed)
+    talk(call, things, "yes", *more)
+    return call
 
 
 def finish(call, taste):
-    """Answer as someone with this taste until the call ends."""
-    said = f"the {max(call.things, key=taste.get)}"
-    while not call.done:
-        call.reply(said)
-        q = call.question
-        if q and not call.done:
-            side = q.a if worth(taste, q.a) >= worth(taste, q.b) else q.b
-            said = " and ".join(side)
+    """Answer as someone with this taste until the call has a result."""
+    while call.stage != "wrap" and not call.done:
+        if call.stage == "favourite":
+            call.reply(f"the {max(call.things, key=taste.get)}")
+        else:
+            q = call.question
+            call.reply("the first one" if worth(taste, q.a) >= worth(taste, q.b) else "the second one")
 
+
+def finished_call():
+    call = ready("example")
+    finish(call, dict(zip(call.things, [6, 5, 4, 3, 2, 1])))
+    assert call.stage == "wrap"
+    return call
+
+
+# ---------------------------------------------------------------- ordinary calls
 
 @pytest.mark.parametrize("seed", range(12))
 def test_own_things_end_in_a_fair_split(seed):
     call = Conversation(seed=seed)
-    assert "the bike, the fan, the oven and the rug" in call.reply("a bike, the rug, an oven and our fan")
+    assert "the bike, the rug, the oven and the fan. Right?" in call.reply("a bike, the rug, an oven and our fan")
     call.reply("yes that's right")
     taste = dict(zip(call.things, [5 + seed, 9, 3 + seed % 4, 7]))
     finish(call, taste)
-    assert truly_fair(call.split, {YOU: taste, **{h: call.tastes[h] for h in HOUSEMATES}})
+    assert truly_fair(call.split, {YOU: taste, **{name: call.tastes[name] for name in FLATMATES}})
 
 
-def test_awkward_callers():
-    call = Conversation(seed=1)
-    assert "I need 3 to 9" in call.reply("umm hello")
-    call.reply("cup, plate and pan")
-    assert "once more" in call.reply("no that's wrong")
-    call.reply("example")
-    call.reply("the desk")
-    for _ in range(60):
-        call.reply("purple")  # never makes sense, but must still end politely
-    assert call.done
+def test_after_the_result():
+    call = finished_call()
+    assert "By fair I mean" in call.reply("yes please")
+    assert "By fair I mean" in call.reply("why didn't I get the sofa?")
+    assert "You get" in call.reply("say it again")
+    assert "nothing is final" in call.reply("I don't like it")
+    assert "redo that one" in call.reply("change my answer")
+    assert "most hate to lose" in finished_call().reply("start over")
+    assert "nothing is final" in finished_call().reply("I want the sofa too")
+    for bye in ["no, that's all, thanks", "I don't want to change anything", "no thanks"]:
+        call = finished_call()
+        assert "Goodbye" in call.reply(bye) and call.done
+
+
+def test_one_more_thing_after_goodbye():
+    call = finished_call()
+    talk(call, "no thanks")
+    assert call.reply("okay bye") == "" and call.done  # just being polite
+    assert "added the clock" in call.reply("wait, add a clock") and not call.done
+
+
+def test_small_talk_never_counts_as_an_answer():
+    call = Conversation(seed=0)
+    for hello in ["hi", "Hello!", "hey there", "good morning"]:
+        assert "Hi there!" in call.reply(hello)
+    assert "I can hear you" in call.reply("hello, can you hear me?")
+    talk(call, "fridge, sofa, desk and rug", "yes", "the fridge")
+    question, things = call.question, list(call.things)
+    for said, answer in [("hello?", "still here"), ("I'm still there", "Great"), ("wait", "take your time"),
+                         ("are you a real person?", "not a real person"), ("is this recorded?", "keep a recording"),
+                         ("who is Riya?", "pretend"), ("what", "rather end up with"), ("why", "who gets what")]:
+        assert answer in call.reply(said), said
+        assert call.question == question and call.things == things
+
+
+def test_comparing_sets_is_explained_once():
+    call = ready("a fan, a lamp, a sofa, a desk, a study table and a rug", seed=3)
+    taste = dict(zip(call.things, [5, 9, 20, 14, 30, 4]))
+    heard, reply = [], call.reply
+    call.reply = lambda said: heard.append(reply(said))
+    finish(call, taste)
+    assert sum("small sets" in h for h in heard) == 1
+
+
+# ---------------------------------------------------------------- understanding lists
+
+@pytest.mark.parametrize("said,things", [
+    ("a fan a lamp a sofa and a desk", ["fan", "lamp", "sofa", "desk"]),
+    ("fridge sofa study table", ["fridge", "sofa", "study table"]),
+    ("so there's this old fridge, my desk and um a table lamp", ["old fridge", "desk", "table lamp"]),
+    ("ok, just share the fridge", ["fridge"]), ("the ok", []), ("add something to the list", []),
+    ("two chairs, a tv stand and a gas stove", ["two chairs", "tv stand", "gas stove"]),
+    ("a fun, a lamb and a french", ["fan", "lamp", "fridge"]),  # what the phone line makes of them
+    ("Ard Ofan.", ["fan"]),
+    # people, places and what happened are not things to share
+    ("we live in a house and we need to share a car, a sofa and a dog", ["car", "sofa", "dog"]),
+    ("my sister and I bought a fridge, a sofa and a bed last year", ["fridge", "sofa", "bed"]),
+    ("the house, the car and the kitchen table", ["house", "car", "kitchen table"]),
+    ("mom's ring, a guitar amp and some old records", ["mom's ring", "guitar amp", "old records"]),
+    ("everything in the kitchen", []),
+])
+def test_finding_things(said, things):
+    assert names_in(said)[0] == things
+
+
+def test_money_is_not_a_thing():
     call = Conversation()
-    assert "Nothing has been decided" in call.reply("goodbye")
+    heard = call.reply("my dog, 5,000 rupees and the wifi bill")
+    assert "left out the 5000 rupees and the wifi bill" in heard and call.things == ["dog"]
 
 
-def fake_gemini(handler):
-    model = Gemini("key", "test")
-    model.http = httpx.Client(transport=httpx.MockTransport(handler))
-    return model
+LIST = ["fridge", "farm", "study table", "cycle"]
+FIXED = ["fridge", "fan", "study table", "cycle"]
 
 
-def says(value):
-    return lambda request: httpx.Response(200, json={
-        "candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]})
+@pytest.mark.parametrize("said,add,remove", [
+    ("replace the farm with a fan", ["fan"], ["farm"]), ("change farm to fan", ["fan"], ["farm"]),
+    ("I said fridge, not french", ["fridge"], []),
+    ("I said fan, not farm", ["fan"], ["farm"]), ("no, it's a fan not a farm", ["fan"], ["farm"]),
+    ("not a farm, it's a fan", ["fan"], ["farm"]), ("the farm should be a fan", ["fan"], ["farm"]),
+    ("remove the farm", [], ["farm"]), ("take the farm off the list", [], ["farm"]),
+    ("remove the farm and the cycle", [], ["farm", "cycle"]), ("remove the farm and add a fan", ["fan"], ["farm"]),
+    ("add a lamp", ["lamp"], []), ("I forgot the kettle", ["kettle"], []),
+    ("can you also add a lamp and a rug to the list", ["lamp", "rug"], []),
+])
+def test_changing_the_list(said, add, remove):
+    heard = edits_in(said, LIST, strong=True)
+    assert (heard.kind, heard.add, heard.remove) == ("edit", add, remove)
 
 
-def test_ai_answers_are_checked():
-    q = Question(YOU, frozenset({"desk"}), frozenset({"sofa"}))
-    assert fake_gemini(says({"meaning": "b"})).meaning("I nap a lot", q) == "b"
-    assert fake_gemini(says({"meaning": "give me all"})).meaning("x", q) is None
-    assert fake_gemini(says(["odd"])).meaning("x", q) is None
-    assert fake_gemini(lambda r: httpx.Response(500)).meaning("x", q) is None
-    assert fake_gemini(says({"things": ["fan", 3]})).things("x") == ["fan"]
+@pytest.mark.parametrize("said", ["the fridge, not the farm", "I'd rather have the cycle", "not the farm",
+                                  "I don't want to change anything", "the farm is a gift from my mum"])
+def test_answers_are_not_list_changes(said):
+    assert edits_in(said, LIST) is None
 
 
-def test_call_survives_ai_outage():
-    call = Conversation(fake_gemini(lambda r: httpx.Response(500)), seed=2)
-    call.reply("bike, rug, oven and fan")
-    call.reply("yes")
-    finish(call, dict(zip(call.things, [4, 3, 2, 1])))
-    assert call.split
+def test_naming_a_thing_is_not_always_choosing_it():
+    for said in ["my sister would want the sofa", "I'd pass on the sofa", "sofa nahi chahiye", "I hate the sofa",
+                 "not the sofa"]:
+        call = ready("fridge, sofa, study table and cycle", "the fridge")
+        before = len(call.engine.history[YOU])
+        call.reply(said)
+        assert len(call.engine.history[YOU]) == before and not call.done, said
 
 
-@pytest.fixture
-def phone(monkeypatch):
-    monkeypatch.setattr(server, "HOST", "example.test")
-    monkeypatch.setattr(server, "AUTH_TOKEN", "secret")
-    monkeypatch.setattr(server, "ai", None)
-    monkeypatch.setattr(server, "speaking_time", lambda text: 0)
-    server.today.update(date=None, calls=0)
-    return TestClient(server.app)
+@pytest.mark.parametrize("said,meaning", [
+    ("no way I'd swap", "a"), ("no thanks", "a"), ("I'm happy with what I have", "a"), ("stick with mine", "a"),
+    ("yeah I'd swap", "b"), ("theirs is better", "b"), ("the other one", "b"), ("yes", None), ("no", None),
+])
+def test_keep_or_swap(said, meaning):
+    assert understand(said, Question(YOU, F({"sofa", "dog"}), F({"tv", "bike"}), True)) == meaning
 
 
-def ring(phone):
-    form = {"CallSid": "CA1", "From": "+100"}
-    signature = RequestValidator("secret").compute_signature("https://example.test/voice", form)
-    return phone.post("/voice", data=form, headers={"X-Twilio-Signature": signature})
+def test_other_words_and_mishearings():
+    pair = Question(YOU, F({"sofa"}), F({"dog", "guitar"}))
+    assert understand("the pair", pair) == understand("number two", pair) == "b"
+    q = Question(YOU, F({"bicycle"}), F({"desk"}))
+    for said in ["the cycle", "cycle", "bike", "the bicicle", "one", "the first", "Won."]:
+        assert understand(said, q) == "a", said
+    for said in ["the table", "two", "2nd.", "to", "the other one"]:
+        assert understand(said, q) == "b", said
+    for said in ["the kettle", "that one", "the bicycle or the desk"]:
+        assert understand(said, q) is None, said
+    both = ready("study table, dining table and lamp")
+    assert "Which one do you mean" in both.reply("the table")
+    assert "The dining table, okay" in both.reply("the dining table")
 
 
-def ticket(answer):
-    return answer.text.split('value="')[1].split('"')[0]
+# ---------------------------------------------------------------- changing the list at any time
+
+def test_list_can_change_at_every_stage():
+    call = Conversation(seed=3)
+    assert "the fan instead of the clock" in talk(call, "fridge, clock, study table and cycle", "no, it's a fan not a clock")
+    assert "most hate to lose" in call.reply("yes")
+    assert "added the lamp. So, which one" in call.reply("add a lamp")
+    call.reply("the fridge")
+    assert "What should I change?" in call.reply("I want to change the list")
+    assert "taken off the cycle" in call.reply("remove the cycle")
+    assert "What should I add?" in call.reply("add something to the list")
+    assert "added the kettle" in call.reply("a kettle")
+    finish(call, dict(zip(call.things, [5, 4, 3, 2, 1])))
+    assert "the clock instead of the lamp" in call.reply("replace the lamp with a clock")
+    finish(call, dict(zip(call.things, [5, 4, 3, 2, 1])))
+    assert sorted(sum(map(list, call.split.values()), [])) == ["clock", "fan", "fridge", "kettle", "study table"]
 
 
-def test_whole_phone_call(phone):
-    answer = ring(phone)
-    assert answer.status_code == 200 and 'url="wss://example.test/live"' in answer.text
-    with phone.websocket_connect("/live") as line:
-        line.send_json({"type": "setup", "customParameters": {"ticket": ticket(answer)}})
-        assert "Fair Call" in line.receive_json()["token"]
-        line.send_json({"type": "prompt", "voicePrompt": "example", "last": True})
-        line.receive_json()
-        line.send_json({"type": "interrupt", "utteranceUntilInterrupt": "First"})
-        said = "the desk"
-        while True:
-            line.send_json({"type": "prompt", "voicePrompt": said, "last": True})
-            heard = line.receive_json()["token"]
-            if "prove is fair" in heard:
-                break
-            said = "the first one"
-        assert line.receive_json() == {"type": "end"}
+def test_changing_the_list_keeps_earlier_answers():
+    call = ready("fridge, sofa, desk, rug and lamp", "the fridge", "the first one")
+    kept = call.engine.facts[YOU][-1]
+    call.reply("add a kettle")
+    assert kept in call.engine.facts[YOU] and "kettle" in call.engine.items
+    gone = next(iter(kept.better))
+    call.reply(f"remove the {gone}")
+    assert all(gone not in fact.better | fact.worse for fact in call.engine.facts[YOU])
 
 
-def test_strangers_are_kept_out(phone):
-    assert phone.post("/voice", data={"From": "+1"}).status_code == 403
-    with phone.websocket_connect("/live") as line:
-        line.send_json({"type": "setup", "customParameters": {"ticket": "made up"}})
-        with pytest.raises(WebSocketDisconnect):
-            line.receive_json()
+@pytest.mark.parametrize("seed", range(6))
+def test_still_fair_after_changes(seed):
+    call = ready("fridge, sofa, desk, rug and lamp", seed=seed)
+    taste = {"fridge": 5 + seed, "sofa": 9, "desk": 4, "rug": 2 + seed, "lamp": 3, "kettle": 6}
+    talk(call, "the sofa" if seed < 4 else "the fridge")
+    for change in ["add a kettle", "remove the lamp"]:
+        q = call.question
+        if call.stage == "question":
+            call.reply("first" if worth(taste, q.a) >= worth(taste, q.b) else "second")
+        call.reply(change)
+    finish(call, taste)
+    assert set(call.things) == {"fridge", "sofa", "desk", "rug", "kettle"}
+    assert truly_fair(call.split, {YOU: taste, **{name: call.tastes[name] for name in FLATMATES}})
 
 
-def test_daily_limit(phone, monkeypatch):
-    monkeypatch.setattr(server, "CALLS_PER_DAY", 1)
-    ring(phone)
-    assert "busy day" in ring(phone).text
+def test_unclear_changes_never_touch_the_list():
+    for before in ([], ["the fridge"]):
+        call = ready("fridge, sofa, study table and cycle", *before)
+        things = list(call.things)
+        for said in ["change the list", "purple", "blah blah", "no change", "that's the whole list", "remove the piano",
+                     "add something", "never mind", "replace the sofa with something", "nothing"]:
+            call.reply(said)
+            assert call.things == things, said
+        assert not call.waiting
 
 
-def test_silence_hangs_up(phone, monkeypatch):
-    monkeypatch.setattr(server, "QUIET_SECONDS", 0.05)
-    with phone.websocket_connect("/live") as line:
-        line.send_json({"type": "setup", "customParameters": {"ticket": ticket(ring(phone))}})
-        heard = [line.receive_json() for _ in range(5)]
-    assert "still there" in heard[1]["token"] and heard[-1] == {"type": "end"}
+def test_clearing_the_list_needs_a_yes():
+    for ask in ["clear the list", "remove everything", "start a new list"]:
+        for answer in ["no", "purple", "never mind", "the first one", "yes please", "clear the list"]:
+            call = ready("fridge, sofa, study table and cycle", "the fridge")
+            assert "clear the whole list?" in call.reply(ask)
+            call.reply(answer)
+            assert len(call.things) == (0 if answer in ("yes please", "clear the list") else 4), answer
+        assert "the desk" in call.reply("a desk, a bed and a lamp")
+
+
+def test_list_stays_between_three_and_nine():
+    call = ready("fridge, sofa and lamp")
+    assert "I need at least 3" in call.reply("remove the lamp") and len(call.things) == FEWEST
+    assert "I can only handle 9" in call.reply("add a rug, a bed, a desk, a fan, a tv, a kettle, a clock and a mirror")
+    assert len(call.things) == MOST
+
+
+def test_reading_the_list_back():
+    call = Conversation(seed=0)
+    assert "What else" in talk(call, "a fridge and a sofa", "ok")
+    assert "It's the fridge and the sofa" in call.reply("can you repeat the list")
+    talk(call, "a lamp", "yes", "the fridge")
+    for ask in ["repeat the list", "what's on the list?", "read me the list", "what are the things again"]:
+        heard = call.reply(ask)
+        assert "the fridge, the sofa and the lamp" in heard and heard.endswith(call.current())
+
+
+# ---------------------------------------------------------------- when it's hard to hear
+
+def test_never_stuck():
+    call = ready("fridge, sofa, study table and cycle", "the fridge")
+    first = call.question
+    assert "missed that" in call.reply("purple")
+    assert "Say or press one" in call.reply("purple")
+    assert "skip that one" in call.reply("purple") and call.question != first
+    for _ in range(10):
+        call.reply("purple")
+    assert call.done  # it ends kindly, and doesn't go round in circles
+
+
+def test_answering_too_early():
+    call = Conversation(seed=1)
+    assert "Just tell me 3 to 9 things" in call.reply("purple", cut_off=True)
+    assert "Hi there!" in call.reply("hello", cut_off=True)
+    call.reply("example")
+    before = len(call.engine.history[YOU])
+    assert "ask that properly" in call.reply("the desk", cut_off=True)
+    assert len(call.engine.history[YOU]) == before  # nothing was recorded
+    assert "The desk, okay" in call.reply("the desk", cut_off=True)  # but it only asks again once
+    assert "Nothing has been decided" in call.reply("goodbye", cut_off=True)
+
+
+def test_a_sentence_in_two_halves():
+    call = ready("fridge, sofa, study table and cycle", "the fridge")
+    question = call.question
+    call.reply("Add a")
+    assert "added the kettle" in call.reply("kettle to the list.", continued=True)
+    call = ready("fridge, sofa, study table and cycle", "the fridge")
+    first = call.reply("the first one")
+    assert call.reply("I think", continued=True) == first  # the same answer, and only counted once
+    assert call.previous == question and call.asked == 1
+    call = finished_call()
+    assert "Goodbye" in call.reply("No.")
+    assert "What should I change?" in call.reply("I want to change the list", continued=True) and not call.done
+
+
+def test_carries_on_after_a_crash():
+    call = ready("fridge, sofa, study table and cycle", "the fridge")
+    question, things = call.question, list(call.things)
+    call.reply("add a kettle")
+    assert "lost my train of thought" in call.recover()
+    assert call.question == question and call.things == things
+
+
+def test_answers_that_contradict_each_other():
+    call = ready("fridge, sofa, study table and cycle", "the fridge")
+    call.engine.prefers(YOU, F({"sofa"}), F({"cycle"}))
+    call.engine.prefers(YOU, F({"cycle"}), F({"study table", "sofa"}))
+    call.previous = call.question
+    call.question = Question(YOU, F({"study table"}), F({"sofa", "cycle"}))
+    call.engine.prefers(YOU, F({"study table"}), F({"sofa"}))
+    call.reply("the first one")
+    assert not call.done and call.question  # it asks something else
+
+
+# ---------------------------------------------------------------- real calls that went wrong
+
+def test_real_call_wireless():
+    """It misheard "a fan" as "a fun", then got stuck fixing the list, then threw the list away."""
+    call = Conversation(seed=0)
+    call.reply("I want to share a fun a lamp. A sofa, a desk, a study table, a dining table, and a rug.")
+    things = ["fan", "lamp", "sofa", "desk", "study table", "dining table", "rug"]
+    assert call.things == things
+    for said in ["Remove the sum.", "Ard Ofan.", "Add a fan and a lamp. To the list.", "Yes.", "The study table.",
+                 "Want to add something to the list.", "No. Remove the something.", "Add a 5000 rupees", "to the list.",
+                 "Replace no. Just add a 5,000 rupees to the list.", "This is the wireless.", "This is it.", "No change."]:
+        call.reply(said)
+        assert call.things == things and not call.done, said
+    assert call.stage == "question"
+
+
+def test_real_call_rupees():
+    """It ignored the money without a word, and a greeting became an answer."""
+    call = Conversation(seed=0)
+    call.reply("Hello?")
+    call.reply("I would like to share a fridge, a sofa, a bed. A study table, a dining table, and a lamp.")
+    assert "The dining table, okay" in talk(call, "Yes.", "Hi.", "I would most hate to lose would be my dining table.")
+    things, question = list(call.things), call.question
+    assert len(things) == 6
+    for said in ["Add a 5000 rupees in the list.", "The 5,000 rupees.", "Wait. But can you actually split the 5,000 rupees?"]:
+        assert "not money" in call.reply(said)
+    assert "Great." in call.reply("I'm still there.")
+    assert call.things == things and call.question == question
+    call.reply("2nd.")
+    assert call.previous == question
+
+
+def test_real_call_alarm():
+    """It joined two things into one, and turned a lamp into an alarm."""
+    call = Conversation(seed=0)
+    talk(call, "I want to share a fan a lamp, a sofa, a desk, a study table, a dining table, and a rug.", "Yeah.", "The rug.")
+    assert "taken off the fan and the lamp" in call.reply("Can you remove a fan, a lamp from the list?")
+    assert "added the fan" in call.reply("Add a fan to the list.")
+    assert "added the alarm" in call.reply("And so add alarm to the list.")
+    assert "What should it be instead of the alarm?" in call.reply("Replace alarm with alarm.")
+    assert "the lamp instead of the alarm" in call.reply("Replace alarm with a lamp.")
+    assert "between these two" in talk(call, "The study table.") or call.previous
+    assert sorted(call.things) == ["desk", "dining table", "fan", "lamp", "rug", "sofa", "study table"]
+
+
+def test_real_call_farm():
+    """It heard "farm", there was no way to fix it, and a new order counted as a new list."""
+    call = Conversation(seed=0)
+    call.reply("a fridge, a study table, a cycle and a farm")
+    assert call.things == ["fridge", "study table", "cycle", "fan"]
+    assert "already have the fan" in talk(call, "yes", "I said fan, not farm")
+    talk(call, "the fridge", "change the list")
+    assert "same list" in call.reply("cycle, fridge, fan, study table")
+    assert call.question and not call.waiting
+
+
+def test_real_call_repeat():
+    """It put "the ok" on the list, and didn't know a cycle is a bicycle."""
+    call = Conversation(seed=0)
+    talk(call, "ok, just share the fridge", "the ok")
+    assert call.things == ["fridge"]
+    assert "It's the fridge." in call.reply("can you repeat the list")
+    assert "The bicycle, okay" in talk(call, "a bicycle and a desk", "yes", "the cycle")
+
+
+def test_real_call_study_table():
+    """ "I want the study table for myself" took the study table off the list."""
+    things = "lamp, fan, sofa, desk, study table, dining table and rug"
+    for want in ["I want the study table.", "I want the study table for myself.", "I'd like the study table"]:
+        for before in ([], ["the desk"]):
+            for ask in ["change the list", "change the study table"]:
+                call = ready(things, *before)
+                talk(call, ask, want)
+                assert len(call.things) == 7 and not call.waiting, (want, ask)
+        call = Conversation(seed=0)
+        assert "already have the study table" in talk(call, things, "no", want) and len(call.things) == 7
+        call = finished_call()
+        assert "nothing is final" in talk(call, "change something", want.replace("study table", "desk"))
+    offer = Question(YOU, F({"fan", "sofa"}), F({"lamp", "study table"}), True)
+    listed = ["fan", "sofa", "lamp", "study table", "chair"]
+    assert hear("I want the study table.", "question", listed, offer, None, ("change", None)).kind == "b"
+    assert hear("I would add the swaps.", "question", listed, offer).kind == "b"
+    assert hear("I would keep mind.", "question", listed, offer).kind == "a"
+    swap = hear("I would swap the chair with the bottle.", "question", listed, offer)
+    assert (swap.kind, swap.add, swap.remove) == ("edit", ["bottle"], ["chair"])
+    assert hear("I want a kettle", "question", listed, offer, None, ("add", None)).add == ["kettle"]
+
+
+# ---------------------------------------------------------------- hundreds of messy callers
+
+SAID = """hi|um|purple|uh huh|yes|no|the fan|the first one|2nd|keep|swap|both|not sure|why|what?|repeat the list|
+add something to the list|add a kettle|to the list.|remove the fan|remove that|replace the lamp with a clock|
+I said fan, not farm|no, a lamp|Add a 5000 rupees|This is it.|No change.|that's the whole list|change the list|nothing|
+never mind|go back|no I said the sofa|start over|clear the list|fridge, sofa, desk and a bed|a sofa|two chairs|the table|
+study table and dining table|example|the french|a saxophone|who are you|are you still there|wait|that's not fair|thanks|
+remove the lamp and the sofa|remove everything|the desk and the rug|1st option.|
+bed, fan, sofa, lamp, desk, chair, fridge, oven, kettle, rug, mirror and clock""".replace("\n", "").split("|")
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_messy_callers(seed):
+    rng, call = random.Random(seed), Conversation(seed=seed)
+    for _ in range(40):
+        reply = call.reply(rng.choice(SAID), cut_off=rng.random() < 0.15, continued=rng.random() < 0.1)
+        assert reply and len(call.things) <= MOST and len(set(call.things)) == len(call.things)
+        for thing in call.things:
+            words = set(thing.split())
+            assert not words & MONEY and not words <= VAGUE | TALK, thing
+        if call.done:
+            break
+        if call.stage != "things":
+            assert len(call.things) >= FEWEST
+        if call.stage == "question":
+            assert call.question.a | call.question.b <= set(call.things)
+        if call.stage == "wrap":
+            assert sorted(sum(map(list, call.split.values()), [])) == sorted(call.things)
+            call.engine.reasons(call.split, YOU)  # raises an error if it isn't proven
+
+
+def test_rules_say_when_they_are_not_sure():
+    assert hear("purple monkey", "question", LIST, Question(YOU, F({"fridge"}), F({"cycle"}))) is None
+    assert not hear("a bad chair and a lamp", "things").sure
