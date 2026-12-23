@@ -92,6 +92,7 @@ OFFER = Question("You", F({"ring"}), F({"piano"}), True)
     ("I love the piano but the ring means more", ASK, None), ("the ring and the piano", ASK, None),
     ("yes", ASK, None), ("hmm", ASK, None), ("", ASK, None), ("I don't want the ring", ASK, None),
     ("yes, happy with that", OFFER, "a"), ("I'd swap", OFFER, "b"), ("I wouldn't swap", OFFER, "a"),
+    ("keep mine", OFFER, "a"), ("no swap", OFFER, "a"), ("swap", OFFER, "b"), ("yes", OFFER, None),
     ("no", OFFER, None), ("not happy", OFFER, None),
 ])
 def test_understanding(text, question, meaning):
