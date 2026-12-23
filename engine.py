@@ -11,6 +11,7 @@ Nobody is ever asked for a number. Every answer is just
 "Fair" here means EFX: you would not swap your share for anyone else's
 once any single thing is taken out of theirs.
 """
+from copy import copy, deepcopy
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import combinations, product
@@ -132,7 +133,7 @@ class FairSplit:
         self.skipped = {p: set() for p in self.people}
         self.history = {p: [] for p in self.people}  # lets a person take back an answer
         self.rng = np.random.default_rng(seed)
-        self._guesses = {}
+        self._guesses, self._feels = {}, {}  # worked out once, until that person says more
 
         m = len(self.items)
         self._bit = {item: 1 << k for k, item in enumerate(self.items)}
@@ -151,7 +152,7 @@ class FairSplit:
         self._save(person)
         for better, worse in pairs:
             self.facts[person].append(Fact(frozenset(better), frozenset(worse)))
-        self._guesses.pop(person, None)
+        self._forget(person)
 
     def favourite(self, person, item):
         self._add(person, [({item}, {o}) for o in self.items if o != item])
@@ -170,8 +171,48 @@ class FairSplit:
         if not self.history[person]:
             return False
         self.facts[person], self.skipped[person] = self.history[person].pop()
-        self._guesses.pop(person, None)
+        self._forget(person)
         return True
+
+    def _forget(self, person):
+        self._guesses.pop(person, None)
+        self._feels.pop(person, None)
+
+    # ---- changing the list, or stepping back, without losing the answers
+
+    def copy(self):
+        """A separate copy of the answers, so a call can return to this moment."""
+        twin = copy(self)
+        twin.facts = {p: list(f) for p, f in self.facts.items()}
+        twin.skipped = {p: set(s) for p, s in self.skipped.items()}
+        twin.history = {p: list(h) for p, h in self.history.items()}
+        twin._guesses, twin._feels = dict(self._guesses), dict(self._feels)
+        twin.rng = deepcopy(self.rng)  # so the same answers lead to the same questions
+        return twin
+
+    def with_items(self, items, renamed=None):
+        """The same answers, carried over to a changed list of items.
+
+        What we know about the things that stay is still true. "A over B and C"
+        means "A over C" once B is gone. But if A itself is gone, that answer
+        tells us nothing any more, so it is dropped.
+        """
+        renamed, keep = renamed or {}, set(items)
+        new = FairSplit(self.people, items, seed=int(self.rng.integers(1 << 30)))
+
+        def side(names):
+            return frozenset(renamed.get(n, n) for n in names)
+
+        def carry(facts, skipped):
+            facts = [Fact(side(f.better), side(f.worse) & keep) for f in facts
+                     if side(f.better) <= keep and side(f.worse) & keep]
+            pairs = [frozenset(side(s) for s in pair) for pair in skipped]
+            return facts, {pair for pair in pairs if all(s <= keep for s in pair)}
+
+        for p in self.people:
+            new.facts[p], new.skipped[p] = carry(self.facts[p], self.skipped[p])
+            new.history[p] = [carry(*before) for before in self.history[p]]
+        return new
 
     # ---- what each person might feel, given their answers so far
 
@@ -199,25 +240,35 @@ class FairSplit:
             self._guesses[person] = (totals, totals - cheapest)
         return self._guesses[person]
 
+    def _feelings(self, i):
+        """For every split: is it fair to person number i, how surely, and how much would they like it?"""
+        person = self.people[i]
+        if person not in self._feels:
+            totals, minus_one = self._possible_values(person)
+            mine, whole, less = (np.ascontiguousarray(v.T) for v in (totals, totals - 1e-9, minus_one - 1e-9))
+            others = [j for j in range(len(self.people)) if j != i]
+            fair = np.empty((len(self._splits), len(totals)), bool)
+            no_envy = np.empty(len(self._splits))
+            for k in range(0, len(self._splits), 256):  # small blocks: five times faster than all at once
+                block = self._splits[k:k + 256]
+                have = mine[block[:, i]]
+                fair[k:k + 256] = np.all([have >= less[block[:, j]] for j in others], axis=0)
+                no_envy[k:k + 256] = np.all([have >= whole[block[:, j]] for j in others], axis=0).mean(1)
+            loved = mine.mean(1)[self._splits[:, i]] ** (1 / len(self.people)) * (0.5 + 0.5 * no_envy)
+            self._feels[person] = (fair, fair.mean(1), loved)
+        return self._feels[person]
+
     def _rate_splits(self):
         """For every split: how surely is it fair, and how happy is everyone?"""
-        happy, score = [], np.ones(len(self._splits))
+        happy, chance, score = [], np.ones(len(self._splits)), np.ones(len(self._splits))
         # Early on, look for a split everyone loves. As the call gets longer,
         # care more and more about simply finishing with a fair one.
         patience = max(0.0, 1 - self.answers_so_far() / (self.TALK * len(self.people)))
-        for i, p in enumerate(self.people):
-            totals, minus_one = self._possible_values(p)
-            mine = totals[:, self._splits[:, i]]
-            fair = np.ones(mine.shape, bool)
-            no_envy = np.ones(mine.shape, bool)
-            for j in range(len(self.people)):
-                if j != i:
-                    fair &= mine >= minus_one[:, self._splits[:, j]] - 1e-9
-                    no_envy &= mine >= totals[:, self._splits[:, j]] - 1e-9
+        for i in range(len(self.people)):
+            fair, surely, loved = self._feelings(i)
             happy.append(fair)
-            loved = mine.mean(0) ** (1 / len(self.people)) * (0.5 + 0.5 * no_envy.mean(0))
+            chance *= surely
             score *= loved ** patience
-        chance = np.prod([h.mean(0) for h in happy], axis=0)
         return happy, chance, score
 
     def _names(self, mask):
@@ -338,8 +389,8 @@ class FairSplit:
                 continue
             totals, _ = self._possible_values(p)
             says_a = totals[:, masks[:, 0]] >= totals[:, masks[:, 1]]
-            fair = happy[i][:, top].astype(float)
-            others = np.prod([happy[j][:, top].mean(0) for j in range(len(self.people))
+            fair = happy[i][top].T.astype(float)
+            others = np.prod([happy[j][top].mean(1) for j in range(len(self.people))
                               if j != i], axis=0)
             after = 0
             for answer in (says_a, ~says_a):
