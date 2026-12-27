@@ -58,18 +58,21 @@ KINDS = {
     "done": "they're happy to finish, or they say thanks",
     "read_list": "they want to hear the list",
     "repeat": "they didn't hear or didn't understand, and want it again",
-    "ask_who": "they ask who or what they're talking to",
+    "ask_who": "they ask who or what they're talking to, or if it's a scam",
+    "ask_language": "they ask for another language, or say they don't know English",
     "ask_how": "they ask what this call is or how it works",
     "goodbye": "they want to end the call",
     "unclear": "none of these, or you can't tell",
 }
-ANY_TIME = ["repeat", "ask_who", "ask_how", "goodbye", "unclear"]
+ANY_TIME = ["repeat", "ask_who", "ask_how", "ask_language", "goodbye", "unclear"]
 ABOUT_THE_LIST = ["edit", "change", "read_list"]
 AT = {
     "things": ["things", "example", "yes", "unsure"],
     "confirm": ["yes", "no", "things"],
     "favourite": ["pick", "unsure"],
     "question": ["a", "b", "same", "unsure", "undo", "why", "restart"],
+    "who": ["yes", "no"], "willing": ["yes", "no"], "later": ["yes", "no"],
+    "agree": ["yes", "disagree", "why"],
     "wrap": ["done", "why", "undo", "restart", "disagree"],
 }
 

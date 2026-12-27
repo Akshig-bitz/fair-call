@@ -10,8 +10,8 @@ import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
-from words import (JOINERS, MISHEARD, MONEY, ONE_THING, ORDINARY, PADDING, PLACES, SAME_THING, SENTENCE, TALK, THINGS,
-                   VAGUE)
+from words import (HINDI, JOINERS, MISHEARD, MONEY, NUMBERS, ONE_THING, ORDINARY, PADDING, PLACES, SAME_THING, SENTENCE,
+                   TALK, THINGS, VAGUE)
 
 
 @dataclass
@@ -26,6 +26,7 @@ class Heard:
     how: str = ""                                # for "change": add, remove or replace
     sure: bool = True                            # False means a guess, so the AI should look first
     by_ai: bool = False
+    close: bool = False                          # it only sounded like that, so check it or say it back
 
 
 # ---------------------------------------------------------------- words
@@ -40,6 +41,13 @@ SEPARATORS = (r",|\b(?:and|then|plus|also|with|or|a|an|the|my|our|your|his|her|t
 def clean(text):
     text = text.lower().replace("\u2019", "'").strip()
     return re.sub(r"(?<=\d),(?=\d)", "", text)  # 5,000 is one number, not two things
+
+
+def in_english(text):
+    """ "Fridge nahi, cooler" becomes "cooler, not fridge". Only for the Hindi words people mix in."""
+    for hindi, english in HINDI:
+        text = re.sub(hindi, english, text)
+    return re.sub(r"\s+", " ", text).strip(" ,") or text
 
 
 def singular(word):
@@ -144,6 +152,14 @@ def mentioned(text, items):
     return []
 
 
+def clearly(text, item):
+    """True if the main word of this name was really said, like "motor" for "the water motor"."""
+    words = item.split()
+    main = singular(words[0] if len(words) > 1 and words[-1] in JOINERS else words[-1])
+    spoken = {singular(w) for w in re.findall(r"[a-z0-9-]+", text)}
+    return main in spoken or any(main in group and group & spoken for group in SAME_THING)
+
+
 def on_list(words, things):
     """The one listed thing these words mean, even if slightly misheard. Otherwise None."""
     name = " ".join(strip(re.findall(r"[a-z0-9'-]+", clean(words))))
@@ -188,7 +204,7 @@ def _split_run(words):
         if f"{singular(word)} {singular(after)}" in ONE_THING or singular(after) in JOINERS:
             continue  # "table lamp", "tv stand": the name isn't finished yet
         first, end = i, i + 1
-        while first > start and i - first < 2 and (words[first - 1] not in TALK or words[first - 1] in DESCRIBES):
+        while first > start and i - first < 3 and (words[first - 1] not in TALK or words[first - 1] in DESCRIBES):
             first -= 1
         if i + 2 == len(words) and after not in TALK and not is_thing(after):
             end = i + 2  # "guitar amp", "dog leash"
@@ -206,6 +222,7 @@ def names_in(text, things=()):
     text = re.sub(r"[.;:!?]+", ",", clean(text))
     text = re.sub(r"\b(a|the|my|our) so far\b", r"\1 sofa", text).replace("chest of drawers", "drawers")
     text = re.sub(r"\b(we|i|they|you|to) rent\b", r"\1", text)  # "we rent a flat" is not a bill
+    text = re.sub(r"\bnumber (?:one|two|three|four|five|six|seven|eight|nine|\d)\b", ",", text)
     home = re.search(LIVING_IN, text)
     text = re.sub(LIVING_IN, " ", text)
     found, money, sure = [], [], not (home and is_thing(home[0].split()[-1]))
@@ -216,6 +233,9 @@ def names_in(text, things=()):
             continue
         if any(w in MONEY for w in words):
             money.append(" ".join(words))
+            continue
+        if words == ["flat"] or set(words) <= NUMBERS:
+            sure = sure and words != ["flat"]  # "only three things", or somewhere they live. A flat to share? Ask the AI
             continue
         if len(words) == 1:
             words = strip([_heard_right(words[0], things)])
@@ -230,6 +250,9 @@ def names_in(text, things=()):
             if len(rest) == len(odd) and len(left) <= 3 and not SENTENCE & set(spoken):
                 names.append(" ".join(left))  # not a word we know, but it could still be a thing
         found += names
+    for wrong in re.findall(r"\bnot (?:the |a |an |my )?([a-z ]+?) ?(?:,|$)", text):
+        if found.count(wrong) > 1:  # "a fridge, no wait not fridge, a freezer"
+            found = [n for n in found if n != wrong]
     return tidy(found), money, sure
 
 
@@ -421,30 +444,45 @@ def edits_in(text, things, strong=False, added=(), waiting=None):
 
 COMMANDS = [
     ("stop", r"(?<!can't )(?<!cannot )(?<!not )\b(stop(?! \w+ing)|quit|exit|hang up|good ?bye|bye)\b"),
-    ("undo", r"\b(undo|go back|take (that|it) back|changed? my (mind|answer)|(last|previous) answer|"
+    ("undo", r"\b(undo|go back|(made|did) a mistake|by mistake|(last|previous|before) (one|answer|question) (was|is) wrong|"
+             r"(previous|last) one i want to change|take (that|it) back|changed? my (mind|answer)|(last|previous) answer|"
              r"not what i (said|meant)|(got|heard) (that|it|me) wrong|didn'?t (say|mean) that|wrong answer)\b"),
     ("repeat", r"\b(repeat|say (that|it) again|pardon|come again|one more time|once more|what was (that|the question)|"
                r"what did you (say|ask)|what do you mean|what are my options|(don'?t|do not|didn'?t) (understand|get (it|that)|"
-               r"follow)|(didn'?t|couldn'?t|can'?t) (hear|catch)|confus(ed|ing)|missed that)\b|"
-               r"^(sorry|what|huh|excuse me|eh)( what)?\??$"),
-    ("why", r"^(but )?why\b|\bwhy (do|are|did|does) (you|this|that|it)\b"),
+               r"follow)|(didn'?t|did not|couldn'?t|can'?t) (hear|catch|get (you|it|that))|confus(ed|ing)|missed that|"
+               r"(voice|line|sound|network) (is |was )?(not clear|breaking|cutting|low|unclear|bad)|not (clear|audible)|"
+               r"louder|speak up|slowly|(lot of|too much|so much) noise|noisy|network (problem|issue)|talking to someone else|(tell|say|ask) (me )?(once |one )?(more|again)|which two|"
+               r"what (is|was) (the |your )?(question|swap)|swap means)\b|"
+               r"^(sorry|what|huh|excuse me|eh|means?)( what)?\W*$"),
+    ("why", r"^(but )?why\b|\bdoes it matter\b|\bwhy (do|are|did|does) (you|this|that|it)\b"),
     ("skip", r"\b(not sure|unsure|(don'?t|do not) know|no idea|dunno|skip|pass(?! on)|neither|none|"
-             r"can'?t (decide|choose|say)|hard to say|depends|you (choose|decide|pick)|"
+             r"can'?t (decide|choose|say)|hard to say|depends|you (only )?(choose|decide|pick|tell)|nothing( as such)?|"
+             r"what do you think|which (one )?is better|whichever|(have|need) to ask|don'?t use (both|either)|"
+             r"don'?t (want|need) (both|either|any( of (them|these))?)|(won'?t|don'?t want to) lose anything|next$|"
              r"(something|anything) else|(next|another|different) (question|one))\b"),
-    ("same", r"\b(same|either( one| way| is fine| works)?|equal(ly)?|whatever|(don'?t|do not) mind|no preference|"
+    ("same", r"\b(same|50[ /-]?50|fifty fifty|either( one| way| is fine| works)?|equal(ly)?|whatever|(don'?t|do not) mind|no preference|"
              r"(don'?t|do not) care|doesn'?t matter|no difference|both are)\b|"
              r"^any(thing| one| of (them|these))?( is fine| works| will do)?\W*$"),
 ]
 
 # Naming a thing isn't always choosing it: "I'd pass on the sofa", "my sister wants the sofa".
-NOT_A_CHOICE = (r"\b(but|except|unless|although|though|pass on|hate|dislike|nahi|nahin|sister|brother|mom|mum|dad|"
-                r"flatmates?|roommates?|friend|riya|kabir|he|she|they|broken|useless|ugly|rubbish|no (space|room|use))\b")
+NOT_A_CHOICE = (r"\b(but|except|unless|although|though|pass on|hate|dislike|sister|brother|mom|mum|dad|mother|father|"
+                r"wife|husband|flatmates?|roommates?|friend|riya|kabir|he|she|they|him|her|them|broken|useless|ugly|rubbish|"
+                r"^is (the|it|that)|(big|new|old) or (small|old|new)|no (space|room|use)|already (have|got|own)|have my own|price|(not|doesn'?t|don'?t) work(ing)?|"
+                r"is (very |too |so |quite )?(old|slow|bad|small|heavy|damaged|dirty|spoil(ed|t))|are needed)\b")
+# "My wife wants the fridge" doesn't make it their favourite. "My mother gave me the ring" does.
+SOMEONE_ELSE = (r"\b(?:wife|husband|mother|father|mom|mum|dad|sister|brother|son|daughter|friend|flatmate|he|she|they)"
+                r"(?:'s| \w+)? (?:wants?|needs?|likes?|loves?|should (?:get|have))\b|"
+                r"\b(?:hate|dislike|don'?t like) (?:the|my|that|this|our)\b(?! idea| thought)")
+# People change their mind in the middle: "the fridge, no no, the cooler". The end is what counts.
+SECOND_THOUGHTS = r"\b(?:no,? no|no,? wait|sorry|actually|i mean|so|hmm+)\b|, no,"
 
 
 # "Would you keep yours, or swap?" These all mean keep.
-NO_SWAP = (r"\b(?:wouldn'?t|won'?t|don'?t|not|no|never) (?:want to )?(?:swap|swapping|trade|switch|change)\b|"
-           r"\b(?:no way|never|wouldn'?t|won'?t|don'?t|not)(?: [\w']+){1,3} (?:swap|swapping|trade|switch)\b|"
-           r"^(?:oh |um |uh )?no,? (?:thanks|thank you|deal|way)\W*$")
+_SWAP = r"(?:swap|swapping|trade|switch|exchange|interchange)"
+NO_SWAP = (rf"\b(?:wouldn'?t|won'?t|don'?t|not|no|never) (?:want to |need to )?(?:{_SWAP}|change)\b|"
+           rf"\b(?:no way|never|wouldn'?t|won'?t|don'?t|not)(?: [\w']+){{1,3}} {_SWAP}\b|"
+           rf"\b(?:stupid|foolish|crazy|mad|silly) to {_SWAP}\b|^(?:oh |um |uh )?no,? (?:thanks|thank you|deal|way)\W*$")
 
 
 def _command(text):
@@ -466,13 +504,20 @@ def understand(text, question, things=()):
     meant = re.search(r"\bi meant? (.+)", text)
     if meant and not mentioned(meant[1], sides):
         return "undo"
-    if re.search(NOT_A_CHOICE, text):
-        return None
+    text = re.sub(r"\bwouldn'?t mind\b", "would", text)
+    ends = re.split(SECOND_THOUGHTS, text)
+    if question.offer and re.search(rf"^\W*(?:i(?:'d| would|'ll| will) )?(?:{_SWAP}|keep)\W*(?:it|mine|them)?\W*$", ends[-1]):
+        text = ends[-1]  # "three is more than two, so swap"
+    if len(ends) > 1 and len(mentioned(ends[-1], sides)) == 1 and mentioned(" ".join(ends[:-1]), sides):
+        text = ends[-1]  # also "I have my own fridge, so the cooler"
+    text = re.sub(r"^\W*(?:no,? )?not (?:the |a )?([^,]+), ([^,]+)$", r"\2 not \1", text)
+    if re.search(NOT_A_CHOICE, text) or (re.fullmatch(r"no (?!no |the )[a-z ]+[.!]?", text) and mentioned(text, sides)):
+        return None  # "no cooler" could be "no, the cooler" or "not the cooler", so ask
     # "The dining table" is not an answer to "the lamp, or the desk?", however alike they are.
     if any(t not in sides for t in mentioned(text, things)):
         return None
     # "the ring over the piano", "the ring, not the piano": the choice comes first
-    chosen = re.split(r"\b(?:over|rather than|more than|than|instead of|not|don'?t|wouldn'?t|never)\b", text)[0]
+    chosen = re.split(r"\b(?:over|rather than|more than|than|instead of|not|don'?t|wouldn'?t|never|leav(?:e|ing))\b", text)[0]
     refused = chosen != text
 
     named = mentioned(chosen, sides)
@@ -492,16 +537,20 @@ def understand(text, question, things=()):
     number = re.fullmatch(r"(?:(?:the|option|number|choice|press|say) )*(?:(one|won|1)|two|too|to|2)\W*", chosen)
     if number:
         return "a" if number[1] else "b"
-    if len(question.a) != len(question.b) and re.search(r"\b(the|those|other) (two|pair|bundle|set)\b", chosen):
+    if len(question.a) != len(question.b) and re.search(
+            r"\b(the|those|other|both the) (two|pair|bundle|set|things)\b|\b(two|three|more) things\b", chosen):
         return "a" if len(question.a) > len(question.b) else "b"  # "the pair", when the other side is one thing
     if re.search(r"\b(first|1st|former)\b", chosen) and not re.search(r"\b(other|second|2nd|last)\b", chosen):
         return "a"
     if re.search(r"\b(second|2nd|latter|last|other)\b", chosen):
         return "b"
     if question.offer:
-        if re.search(r"\b(swaps?|swapped|trade|switch|exchange|change|theirs)\b", chosen):
+        if re.search(r"\b(swaps?|swapped|trade|switch|exchange|interchange|change|theirs|more things)\b", chosen):
             return "b"
-        if re.search(r"\b(happy|keep|keeping|mine|stay|stick|fine|okay with|ok with|i'?m good)\b", chosen):
+        if any(len(w) > 3 and sound(w) == "sap" for w in re.findall(r"[a-z]+", chosen)):
+            return "b"  # "soap" and "sweep" are what the phone makes of "swap"
+        if re.search(r"\b(happy|keep|keeping|mine|stay|stick|fine|okay with|ok with|i'?m good|enough|satisfied|"
+                     r"this is better|let it be|leave it)\b", text):
             return "a"
     return None
 
@@ -515,7 +564,10 @@ def which_item(text, items):
     command = _command(text)
     if command:
         return command
-    if re.search(r"\b(not|don'?t|except|but|nahi|nahin)\b", text):
+    ends = re.split(SECOND_THOUGHTS, text)
+    if len(ends) > 1 and len(mentioned(ends[-1], items)) == 1:
+        text = ends[-1]
+    if re.search(r"\b(not|don'?t|except|but)\b", text) or re.search(SOMEONE_ELSE, text):
         return None
     found = mentioned(text, items)
     return found[0] if len(found) == 1 else None
@@ -523,14 +575,22 @@ def which_item(text, items):
 
 # ---------------------------------------------------------------- everything else people say
 
+# They must never be rung again after this.
+NEVER_AGAIN = (r"\b(?:stop|quit) (?:calling|ringing|disturbing|bothering)\b|\b(?:don'?t|do not|never) (?:ever )?(?:call|ring|disturb|"
+               r"contact)(?: (?:me|us|here|this number|again|back|any ?more))*\W*$|\b(?:remove|delete) my number\b|\bleave me alone\b")
 GOODBYE = (r"\b(good ?bye|bye|hang up|(?:end|cut|disconnect|drop|finish) (?:the |this )?(?:call|phone)|"
-           r"leave me alone)\b|\b(?:(?:have|got|need) to|gotta) (?:go|leave|run)(?: now)?\W*$|\bnot interested\W*$")
+           r"leave me alone|i(?:'m| am) getting late)\b|\b(?:(?:have|got|need) to|gotta) (?:go|leave|run)(?: now)?\W*$|\bnot interested\W*$")
 STOP = (r"(?:(?:please|ok(?:ay)?|just|can you|no)[, ]+)*(?:stop|quit|exit|end)"
         r"(?:[, ]+(?:it|this|that|now|please|talking|the call))*")
 ONE_MOMENT = (r"(?:(?:ok|okay|yeah|yes|um|uh|just|sorry|hey|oh|no)[, ]+)*"
               r"(?:wait|hold on|hang on|(?:just )?(?:a|one) (?:second|sec|minute|min|moment)|"
               r"give me (?:a|one) (?:second|sec|minute|min|moment)|let me (?:think|see|check)(?: about (?:it|that))?)"
               r"(?:[, ]+(?:wait|please|(?:a|one) (?:second|sec|minute|min|moment)|let me (?:think|see|check)))*")
+# "One minute, somebody is at the door"
+ONE_MOMENT_WHILE = (r"^(?:(?:ok|okay|yeah|yes|um|uh|sorry|wait|hello)[, ]+)*(?:(?:one|a|1) (?:minute|second|sec|min|moment)|hold)\b|"
+                    r"\b(?:give|giving|pass|passing|hand|handing) (?:(?:him|her|it|you) )?(?:the )?(?:phone|to (?:him|her))\b|"
+                    r"^wait\b.*\b(?:phone|door|calling|coming|someone|somebody|give (?:it|the phone))\b|\bhold (?:on|the line)\W*$|"
+                    r"\blet me (?:think|ask)\b|\bcall(?:ing)? (?:him|her)\b.*\bwait\b")
 STILL_HERE = r"(?:(?:yes|yeah|yep|hello|hi)[, ]+)?(?:i'?m|i am)(?: still)? (?:here|there|listening)"
 CANCEL = (r"(?:(?:no|oh|ok|okay|actually|sorry|just)[, ]+)*(?:cancel|never ?mind|forget|leave|skip|nothing|drop)"
           r"(?: (?:it|that|about it|about that))?")
@@ -541,15 +601,21 @@ SAYS_HELLO = r"\b(hi+|hello+|hey+|namaste|morning|afternoon|evening)\b"
 # Questions about the call itself. conversation.py has the answers.
 ASKS = [
     ("ask_flatmates", r"\bwho(?:'s| is| are) (?:riya|kabir|they|these people|the others|my flatmates)\b"),
-    ("ask_who", r"\b(?:who are you|who is this|who'?s this|(?:are you|is this|you'?re) (?:a |an |just a )?"
+    ("ask_language", r"\b(?:in|speak|know|talk) (?:hindi|marathi|tamil|telugu|bengali|kannada|gujarati|punjabi|malayalam)\b|"
+                     r"\bhindi (?:me|mein)\b|\b(?:don'?t|do not|no) (?:know|speak|understand) english\b"),
+    ("ask_who", r"\b(?:scam|spam|fraud|loan call|sales call|which company|who gave you|how did you get (?:my|this|our)|what do you want|why (?:are you calling|did you call)|where are you calling|"
+                r"who(?: is|'s) (?:speaking|calling)|are you selling|bank call|customer care|are you from|being screened|(?:say|state) your name|reason for (?:your |the )?call(?:ing)?|which me)\b|^who\W*$|"
+                r"\b(?:who are you|who is this|who'?s this|(?:are you|is this|you'?re) (?:a |an |just a )?"
                 r"(?:real|human|person|robot|bot|ai|machine|computer|recording)|am i (?:talking|speaking) (?:to|with))\b"),
     ("ask_how", r"\bhow (?:does|do|will|is) (?:this|it|that|you|fair call) (?:work|do|going to work)\b|"
-                r"\bwhat (?:is|does|do|can) (?:this|fair call|you)(?: do| about| for)?\??$"),
-    ("ask_long", r"\bhow (?:long|much longer|many (?:more )?questions|many more)\b|\bare we (?:done|nearly|almost)\b"),
+                r"\bwhat (?:is|does|do|can) (?:this|fair call|you)(?: do| about| for| regarding)?\??$|\b(?:regarding|about) what\b"),
+    ("ask_long", r"\bhow (?:long|much longer|much time|many (?:more )?questions|many more)\b|\bare we (?:done|nearly|almost)\b|"
+                 r"\b(?:too|very|so) (?:long|many questions)\b"),
     ("ask_private", r"\b(?:being recorded|record(?:ing|ed) (?:this|me|the call)|is (?:this|it) (?:private|recorded|safe|"
                     r"confidential)|privacy|who (?:can|will) (?:hear|see|know)|my data)\b"),
     ("ask_legal", r"\b(?:legal|legally|binding|lawyer|court|official|a contract)\b"),
-    ("ask_cost", r"\b(?:how much (?:does|is|will) (?:this|it) (?:cost|going)|is (?:this|it) free|does (?:this|it) cost)\b"),
+    ("ask_cost", r"\b(?:how much (?:does|is|will) (?:this|it) (?:cost|going)|is (?:this|it) free|does (?:this|it) cost|is it free|"
+                 r"(?:will|do) (?:you|i|we)(?: have to)? (?:charge|pay|get charged))\b"),
 ]
 
 WANTS = r"\b(?:i|we)(?:'d| would| really| just)* (?:want|like|love|need|prefer|rather have|keep) (?!to\b)"
@@ -592,7 +658,7 @@ AFTER_RESULT = [
     ("done", _ANY_LEAVE_ALONE + r"|\bno changes?\b"),
     ("restart", r"\b(?:start (?:over|again|from scratch|fresh)|from the (?:start|beginning)|restart|do (?:it|this) again)\b"),
     ("undo", r"\b(?:change|last (?:one|answer)|undo|go back|different answer|i meant)\b"),
-    ("why", r"\b(?:why|how|explain|what does|what do you mean|don'?t (?:understand|get it)|confus\w*|prove|proof|reason)\b"),
+    ("why", r"\b(?:why|how|who decided|explain|what does|what do you mean|don'?t (?:understand|get it)|confus\w*|prove|proof|reason)\b"),
     ("repeat", r"\b(?:repeat|again|pardon|what did (?:i|they|you)|who (?:gets|got)|what do i get|one more time)\b|^(?:sorry|what|huh)\??$"),
     ("disagree", r"\b(?:unfair|not fair|isn'?t fair|don'?t (?:like|agree|want)|disagree|not happy|i want|lying|"
                  r"cheat(?:ing|ed)?|wrong|bad|terrible|rubbish)\b"),
@@ -612,20 +678,26 @@ def hear(said, stage, things=(), question=None, previous=None, waiting=None, add
 
     stage: where we are in the call: things, confirm, favourite, question or wrap.
     """
-    text, things = clean(said), list(things)
+    text, things = in_english(clean(said)), list(things)
     plain = re.sub(r"[.!?]+", "", text).strip()
     editing = stage in ("things", "confirm")
 
     # Things that can come up at any moment.
+    if question and question.offer and plain == "stop":
+        return None  # on the phone, "swap" can sound like "stop", so ask again before hanging up
+    if re.search(NEVER_AGAIN, text):
+        return Heard("goodbye", how="never")
     if re.search(GOODBYE, text) or re.fullmatch(STOP, plain):
         return Heard("goodbye")
     if re.fullmatch(ONE_MOMENT, plain):
+        return Heard("wait")
+    if re.search(ONE_MOMENT_WHILE, text) and not mentioned(text, things) and not (editing and names_in(text)[0]):
         return Heard("wait")
     if re.fullmatch(STILL_HERE, plain):
         return Heard("still_here")
     if re.search(HEAR_ME, text):
         return Heard("hear_me")
-    if re.fullmatch(HELLO, plain) and re.search(SAYS_HELLO, plain):
+    if re.fullmatch(HELLO, plain) and re.search(SAYS_HELLO, plain) and not (stage == "later" and "evening" in plain):
         return Heard("hello")
     if waiting and waiting[0] == "clear" and (re.search(YES, text) or re.search(CLEAR, text)):
         return Heard("clear", how="sure")
@@ -662,7 +734,7 @@ def hear(said, stage, things=(), question=None, previous=None, waiting=None, add
     for kind, pattern in ASKS:
         if re.search(pattern, text) and not (stage == "wrap" and kind in ("ask_how", "ask_long")):
             return Heard(kind)
-    if stage != "things" and any(w in MONEY for w in re.findall(r"[a-z]+", text)):
+    if stage not in ("things", "who", "willing", "later") and any(w in MONEY for w in re.findall(r"[a-z]+", text)):
         return Heard("money")
     if waiting:
         if _content(text) or re.search(NO, text):
@@ -683,7 +755,7 @@ def _listing(text, things, question, previous):
     command = _command(text)
     if command in ("repeat", "why"):
         return Heard("repeat")
-    if command in ("skip", "same"):
+    if command in ("skip", "same") and "nothing" not in text:
         return Heard("unsure")
     if things and re.search(NOT_DONE, text):
         return Heard("no")
@@ -709,7 +781,7 @@ def _choosing(text, things, question, previous):
     """We asked which one thing they'd most hate to lose."""
     picked = which_item(text, things)
     if picked in things:
-        return Heard("pick", things=[picked])
+        return Heard("pick", things=[picked], close=not clearly(text, picked))
     if picked in ("skip", "same") or re.search(r"\b(all|every(thing)?)\b", text):
         return Heard("unsure")
     if picked in ("repeat", "why", "undo"):
@@ -722,7 +794,13 @@ def _choosing(text, things, question, previous):
     absent = [n for n in names if known(n) and n not in things]
     if len(absent) == 1 == len(names):
         return Heard("pick", missing=absent, sure=False)
-    return Heard("list_ok") if re.search(LIST_IS_FINE, text) else None
+    if re.search(LIST_IS_FINE, text):
+        return Heard("list_ok")
+    both = mentioned(text, things)
+    if both:  # "the fridge and the cooler"
+        two = len(both) == 2 and not re.search(r"\b(not|don'?t|except|but)\b", text) and not re.search(SOMEONE_ELSE, text)
+        return Heard("which", things=both) if two else None
+    return Heard("yes") if re.search(YES, text) else Heard("no") if re.search(NO, text) else None
 
 
 def _answering(text, things, question, previous):
@@ -742,7 +820,9 @@ def _answering(text, things, question, previous):
         return Heard("elsewhere", things=elsewhere)
     kind = {"skip": "unsure", "stop": "goodbye"}.get(meant, meant)
     if kind:
-        return Heard(kind, sure=len(text.split()) <= 6 or kind not in ("a", "b"))
+        named = mentioned(text, question.a | question.b) if kind in ("a", "b") else []
+        return Heard(kind, sure=len(text.split()) <= 6 or kind not in ("a", "b"),
+                     close=bool(named) and not any(clearly(text, t) for t in named))
     return Heard("list_ok") if re.search(LIST_IS_FINE, text) else None
 
 
@@ -754,5 +834,67 @@ def _wrapping(text, things, question, previous):
     return Heard("yes") if re.search(YES, text) else None
 
 
-_BY_STAGE = {"things": _listing, "confirm": _confirming, "favourite": _choosing,
+WRONG_NUMBER = r"\bwrong (?:number|person)\b|\b(?:no one|nobody|there is no|no such)\b.*\b(?:me|here|name|person)\b"
+NOT_NOW = (r"\b(?:busy|driving|(?:not|isn'?t) (?:now|a good time|here|home|available|in)|in a meeting|at work|can'?t talk|"
+           r"(?:call|ring|try) (?:me |back )?(?:back|later|again|tomorrow|tonight|in the)|another time|some other time|"
+           r"wrong (?:number|person)|(?:this|it) is(?: not|n'?t)|this is (?:his|her|their|they)|"
+           r"(?:i am|i'm|he is|she is|he's|she's|me is) (?:his|her|my|in|on|at|out|not|sleeping|away|eating|outside|travelling|"
+           r"cooking|working|taking|busy|going)|(?:not available|leave a message|after the tone|the beep|there is no|don'?t trust)|"
+           r"let me (?:call|ask|check|talk)|call (?:me )?(?:on|by)|(?:he|she|me) (?:has )?(?:gone|went)|eating|no time|call (?:after|me (?:after|in|at)|in|at)|"
+           r"(?:mother|father|mummy|papa|wife|husband|brother|sister|son|daughter|they)(?: here| speaking)?$|"
+           r"(?:mummy|papa|mother|father|sir|madam|didi|bhaiya) is)\b")
+PRESSED = {"one": "yes", "1": "yes", "two": "no", "2": "no"}
+ITS_ME = r"\b(?:speaking|this is|it'?s me|that'?s me|i am|myself|^me|me (?:here|speaking|only)|yes|tell|start|quick(?:ly)?|fast|told (?:me|us)|minutes? only)\b"
+
+
+def _yes_or_no(text, things, question, previous):
+    """Is this Riya? Is now okay? Shall I call back later?"""
+    if text.strip(" .!") in PRESSED:
+        return Heard(PRESSED[text.strip(" .!")])
+    if question != "later" and re.search(WRONG_NUMBER, text):
+        return Heard("no", how="wrong number")
+    if question == "later" and re.search(r"\bleave it\b", text):
+        return Heard("no")
+    if re.search(r"\b(?:later|call back|tomorrow|tonight|dinner|lunch|(?:sun|mon|tues|wednes|thurs|fri|satur)day)\b", text) and question == "later":
+        return Heard("no" if re.search(r"\b(?:don'?t|do not|never|no need)\b", text) else "yes")
+    if re.search(r"\b(?:no (?:problem|worries|issues?)|not a problem)\b", text):
+        return Heard("yes")
+    if question == "later" and re.search(r"\b(?:evening|morning|afternoon|hour|minutes|o'?clock|after|at \d+)\b", text):
+        return Heard("yes")
+    if re.search(NOT_NOW, text) or re.search(NO, text) or re.search(r"\b(?:don'?t|do not|never)\b", text):
+        return Heard("no")
+    if re.search(YES, text) or re.search(ITS_ME, text) or re.search(r"\b(?:go ahead|now is|it'?s (?:fine|okay|ok|good))\b", text):
+        return Heard("yes")
+    return Heard("repeat") if _command(text) == "repeat" else None
+
+
+def _agreeing(text, things, question, previous):
+    """They've heard the split, and we asked if they're happy with it."""
+    if text.strip(" .!") in PRESSED:
+        return Heard(PRESSED[text.strip(" .!")])
+    if re.search(r"\bnot bad\b", text) and not mentioned(text, things):
+        return Heard("yes")
+    if re.match(r"(?:no|nah|nope),? (?:(?:that|it)(?:'s| is)|i'?m|i am|all) (?:all )?(?:fine|good|okay|ok|great|happy)\b", text):
+        return Heard("yes")
+    about = mentioned(text, things)  # "but I want the umbrella"
+    for kind, pattern in AFTER_RESULT:
+        if kind in ("restart", "undo", "why", "repeat", "disagree") and re.search(pattern, text):
+            return Heard(kind, things=about, sure=bool(about) or len(text.split()) <= 6)
+    if re.search(r"\b(?:no (?:problem|worries|complaints?|objections?|issues?)|not (?:a problem|bad)|nothing to say|"
+                 r"i accept|done|i (?:guess|think|suppose) so|at least|"
+                 r"as you (?:wish|like|say)|whatever|i(?:'ll| will) adjust|it'?s (?:okay|ok|fine))\b", text):
+        return Heard("yes")
+    if re.search(r"\bbut (?:who|how|what|when|where)\b", text) and not about:
+        return None
+    if re.search(NO, text) or re.search(r"\b(?:not|don'?t|rather|but|wanted|expected|half|less|think (?:and|about)|(?:are|is) old|"
+                                        r"(?:he|she|they) got more|(?:ask|talk|discuss|speak)(?:ing)? (?:to|with|at))\b", text):
+        return Heard("disagree", things=about, sure=bool(about) or len(text.split()) <= 6)
+    if re.search(YES, text) or re.search(r"\b(?:happy|i agree|agreed|works|thanks?|thank you|sounds|nice|love|superb|excellent)\b", text):
+        return Heard("yes")
+    return Heard("disagree", things=about) if about else None
+
+
+_BY_STAGE = {"who": _yes_or_no, "willing": _yes_or_no, "agree": _agreeing,
+             "later": lambda text, things, question, previous: _yes_or_no(text, things, "later", previous),
+             "things": _listing, "confirm": _confirming, "favourite": _choosing,
              "question": _answering, "wrap": _wrapping}

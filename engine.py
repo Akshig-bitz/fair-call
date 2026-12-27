@@ -306,9 +306,9 @@ class FairSplit:
         """The most useful question now (or None). `only` limits it to one person."""
         return self._look(only)[1]
 
-    def step(self):
-        """(finished split, None) or (None, next question)."""
-        return self._look()
+    def step(self, only=None):
+        """(finished split, None) or (None, next question). `only` limits questions to one person."""
+        return self._look(only)
 
     def best_guess(self):
         """The likeliest fair split when proof isn't possible. Never call it proven."""

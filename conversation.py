@@ -4,7 +4,7 @@ Text in, text out. It knows nothing about phones, so the same call can be typed
 in a terminal (play.py) or spoken through Twilio (server.py).
 
 This is solo mode: the caller is real, and two pretend flatmates answer for
-themselves in the background.
+themselves in the background. group.py builds on it for calls with real people.
 
 Three rules keep a call from going wrong:
   - Nobody gets stuck. After two misses it moves on, or ends kindly.
@@ -17,6 +17,7 @@ import numpy as np
 
 from engine import FairSplit
 from listen import Heard, alike, hear, known
+from words import MONEY
 
 YOU = "You"
 FLATMATES = ["Riya", "Kabir"]
@@ -39,6 +40,7 @@ ASIDES = {"hello", "hear_me", "still_here", "wait", "fragment", "repeat", "read_
 PARTING = {"goodbye", "done", "yes", "no", "hello", "still_here", "hear_me", "repeat", "fragment", "unsure"}
 
 ABOUT = {
+    "ask_language": "Sorry, I only speak English for now. Short answers are fine, like yes, no, or just the name of the thing.",
     "ask_who": "I'm Fair Call, an automated helper, not a real person.",
     "ask_flatmates": "Riya and Kabir are pretend. I answer for them, so you can try this on your own.",
     "ask_how": "I ask you a few this-or-that questions, ask the others too, and then suggest a split "
@@ -60,6 +62,10 @@ def listing(things):
 
 
 class Conversation:
+    me, others = YOU, FLATMATES
+    about = ABOUT
+    or_example = ", or say example and I'll pick some"
+
     def __init__(self, ai=None, seed=None):
         self.ai = ai
         self.rng = np.random.default_rng(seed)
@@ -69,6 +75,8 @@ class Conversation:
         self.engine = self.split = self.question = self.previous = None
         self.asked = 0
         self.misses = 0        # replies in a row we couldn't use
+        self.unsure = 0        # questions they couldn't choose an answer to
+        self.guess = None      # the favourite we think we heard, until they say it's right
         self.lost = 0          # questions in a row we had to give up on
         self.waiting = None    # what we've asked about the list, like ("add", None)
         self.added = []        # what we just added, so "no, a lamp" can put it right
@@ -92,7 +100,7 @@ class Conversation:
         """
         if continued and self._before:
             moment, start = self._before
-            self.__dict__.update(moment)
+            self._go_back_to(moment)
             said = f"{start} {said}"
         elif self.done:
             heard = hear(said, self.stage, self.things, self.question, self.previous)
@@ -106,7 +114,7 @@ class Conversation:
     def recover(self):
         """Something broke. Go back to before their last sentence, and ask again."""
         if self._before:
-            self.__dict__.update(self._before[0])
+            self._go_back_to(self._before[0])
         self._before = None
         return "Sorry, I lost my train of thought. " + self.current()
 
@@ -116,6 +124,9 @@ class Conversation:
         return now | {"things": list(self.things), "added": list(self.added), "rng": deepcopy(self.rng),
                       "tastes": {name: dict(taste) for name, taste in self.tastes.items()},
                       "engine": self.engine.copy() if self.engine else None}
+
+    def _go_back_to(self, moment):
+        self.__dict__.update(moment)
 
     def _understand(self, said):
         """Simple rules first, because they're instant. The AI helps when they aren't sure."""
@@ -135,7 +146,7 @@ class Conversation:
             return self._ask_properly()
         self.reasked = False
         if heard.kind in ABOUT:
-            return f"{ABOUT[heard.kind]} {self.current()}"
+            return f"{self.about[heard.kind]} {self.current()}"
         if heard.kind == "unclear" and waiting:
             return self._unclear_change(waiting)
         # Some replies mean the same thing all through the call. The rest depend on where we are.
@@ -159,8 +170,7 @@ class Conversation:
 
     def _ask_properly(self):
         if self.stage == "things" and not self.things:
-            return (f"Sure. Just tell me {FEWEST} to {MOST} things you need to share, "
-                    "or say example and I'll pick some.")
+            return f"Sure. Just tell me {FEWEST} to {MOST} things you need to share{self.or_example}."
         if self.stage in ("things", "confirm"):
             return "Go on. " + self.current()
         if self.stage == "favourite":
@@ -225,7 +235,7 @@ class Conversation:
             return f"I have {listing(self.things)}. Is that right?"
         if self.things:
             return f"So far I have {listing(self.things)}. {self.current()}"
-        return "I help people split shared things fairly. So, what do you all need to share? Or say example, and I'll pick some."
+        return f"I help people split shared things fairly. Tell me what you all need to share{self.or_example}."
 
     def _on_restart(self, heard):
         return self._start("Sure, let's go again.")
@@ -375,7 +385,7 @@ class Conversation:
             return (f"I need at least {FEWEST} things to make it worth splitting, and I have {listing(self.things)}. "
                     "Is there anything else you share, even something small?")
         if heard.kind in ("yes", "unsure"):
-            return "That's okay. Name a few things you share, or just say example and I'll pick some."
+            return f"That's okay. Name a few things you share{self.or_example}."
         if tries >= 5:
             return self._bad_line()
         if self.things:
@@ -387,7 +397,8 @@ class Conversation:
     def _take(self, heard):
         """Add what they named, and read it back once we have enough."""
         self._understood()
-        note = f"{NO_MONEY} So I've left out {listing(heard.money)}. " if heard.money else ""
+        why = "not money or bills" if any(MONEY & set(t.split()) for t in heard.money) else "so tell me if I misheard"
+        note = f"I've left out {listing(heard.money)}. I can only split objects, {why}. " if heard.money else ""
         things = list(dict.fromkeys(self.things + heard.things))
         self.things, extra = things[:MOST], things[MOST:]
         if extra:
@@ -429,8 +440,8 @@ class Conversation:
         self.question = self.split = self.previous = None
         self.explained = self.compared_sets = False
         self.asked = 0
-        self.engine = FairSplit([YOU, *FLATMATES], self.things, seed=int(self.rng.integers(1 << 30)))
-        for name in FLATMATES:
+        self.engine = FairSplit([self.me, *self.others], self.things, seed=int(self.rng.integers(1 << 30)))
+        for name in self.others:
             before = self.tastes.get(name, {})
             self.tastes[name] = {t: before.get(t, float(self.rng.exponential())) for t in self.things}
             self.engine.favourite(name, max(self.things, key=self.tastes[name].get))
@@ -441,9 +452,18 @@ class Conversation:
     # ---- where we are: the one thing they'd hate to lose
 
     def _at_favourite(self, heard):
+        guess, self.guess = self.guess, None
+        if guess and heard.kind == "yes":
+            heard = Heard("pick", things=[guess])
+        elif guess and heard.kind == "no":
+            return "Okay, sorry about that. Which one would you most hate to lose?"
         if heard.kind == "pick" and heard.things:
+            # This one answer says a lot, so check it if the line made it unclear.
+            if (heard.close or heard.by_ai) and heard.things[0] != guess:
+                self.guess = heard.things[0]
+                return f"Did you say {listing(heard.things)}?"
             self._understood()
-            self.engine.favourite(YOU, heard.things[0])
+            self.engine.favourite(self.me, heard.things[0])
             return self._next(f"{listing(heard.things).capitalize()}, okay.")
         if heard.kind == "why":
             return "It tells me what matters most to you. " + self.current()
@@ -456,7 +476,7 @@ class Conversation:
             return f"Which one do you mean, {' or '.join(listing([t]) for t in heard.things)}?"
         if heard.missing:
             return f"I can't find {listing(heard.missing)} on the list. Which of yours would you most hate to lose?"
-        return "Sorry, I need just one of them. Which would you hate to lose most?"
+        return "Sorry, I missed that. Which one thing would you most hate to lose?"
 
     # ---- where we are: "this or that?"
 
@@ -469,13 +489,18 @@ class Conversation:
         if heard.kind not in ("a", "b", "same", "unsure"):
             return self._unclear_answer(heard)
         self._understood()
+        self.unsure += heard.kind == "unsure"
+        if heard.kind == "unsure" and self.unsure > 2:  # with no answers at all, nothing could ever be proven for them
+            self._answer("same")
+            return self._next("No worries. When you can't choose, I'll count the two as equal for you. "
+                              "If that's wrong, say go back." if self.unsure == 3 else "Okay, about equal.")
         self._answer(heard.kind)
         if heard.kind == "same":
             return self._next("Fair enough, about the same.")
         if heard.kind == "unsure":
             return self._next("No worries, let's skip that one.")
-        # Only say their choice back when the AI worked it out, so they can catch a mistake.
-        return self._next(f"So, {self._the(q.a if heard.kind == 'a' else q.b)}." if heard.by_ai else
+        # Only say their choice back when we had to work it out, so they can catch a mistake.
+        return self._next(f"So, {self._the(q.a if heard.kind == 'a' else q.b)}." if heard.by_ai or heard.close else
                           NODS[self.asked % len(NODS)])
 
     def _unclear_answer(self, heard):
@@ -519,12 +544,12 @@ class Conversation:
     def _undo(self, instead=()):
         """Take back their last answer. If they told us the right one, use it. Otherwise ask again."""
         q = self.previous
-        if not self.engine or not self.engine.undo(YOU):
+        if not self.engine or not self.engine.undo(self.me):
             return "There's nothing to change yet. " + self.current()
         self._understood()
         self.previous = self.split = None
         self.asked = max(0, self.asked - 1)
-        if q is None and not self.engine.history[YOU]:  # it was their favourite
+        if q is None and not self.engine.history[self.me]:  # it was their favourite
             self.stage = "favourite"
             return "Sure. Which one would you most hate to lose?"
         if q is None:
@@ -543,7 +568,7 @@ class Conversation:
             try:
                 split, q = self.engine.step()
             except ValueError:  # their answers can't all be true at once, so leave out the latest
-                self.engine.undo(YOU)
+                self.engine.undo(self.me)
                 if self.previous:
                     self.engine.skip(self.previous)
                 self.previous = None
@@ -555,7 +580,7 @@ class Conversation:
             if q is None or self.asked >= MOST_QUESTIONS:
                 return self._finish(f"{opening} I couldn't find a split I can prove is fair from what I've heard, "
                                     "so I won't pretend to. This one needs a person to help. Take care.")
-            if q.person == YOU:
+            if q.person == self.me:
                 self.question = q
                 return f"{opening} {self._wording()}"
             taste = self.tastes[q.person]
@@ -584,9 +609,9 @@ class Conversation:
 
     def _result(self):
         """Short on purpose. The reasons come if they ask why."""
-        shares = [f"{name} gets {self._the(self.split[name])}" for name in FLATMATES]
-        return (f"I've got a split I can prove is fair. You get {self._the(self.split[YOU])}. "
-                f"{shares[0]}, and {shares[1]}. Nothing's final unless everyone agrees.")
+        shares = ", and ".join(f"{name} gets {self._the(self.split[name])}" for name in self.others)
+        return (f"I've got a split I can prove is fair. You get {self._the(self.split[self.me])}. "
+                f"{shares}. Nothing's final unless everyone agrees.")
 
     def _at_wrap(self, heard):
         if heard.kind in ("done", "no"):
@@ -616,7 +641,7 @@ class Conversation:
         """Why this is fair, in the caller's own terms."""
         lines = ["By fair I mean this: if you took any one thing out of someone else's share, "
                  "you wouldn't want to swap with them."]
-        for reason in self.engine.reasons(self.split, YOU):
+        for reason in self.engine.reasons(self.split, self.me):
             told = " and ".join(f"{self._the(f.better)} over {self._the(f.worse)}" for f in reason["facts"][:3])
             if told:
                 lines.append(f"With {reason['other']}, I know that because you'd pick {told}.")

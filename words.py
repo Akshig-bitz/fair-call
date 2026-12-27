@@ -24,6 +24,11 @@ THINGS = set("""
     crockpot roomba dyson macbook imac kindle nintendo wii ps4 ps5 headset airpods soundbox
     truck suv jeep boat kayak canoe trailer camper motorhome mower lawnmower snowboard surfboard hoverboard
     house apartment condo cabin cottage jacket coat shoe calculator whiteboard elliptical peloton
+    jeans shirt t-shirt tshirt trousers pants dress skirt saree sari kurta suit hoodie sweater jumper sandals slippers
+    socks scarf shawl belt cap hat sunglasses balm perfume shampoo wallet purse handbag earbuds teddy notebook lipstick
+    land plot shop tractor cart rickshaw autorickshaw activa pump pumpset motor battery handpump vessel sack
+    charpai bangle anklet chain mangalsutra mixie bulb tubelight carrom suitcase stabiliser stabilizer idol gold silver
+    cow buffalo goat hen ox bullock
     cat dog fish parrot rabbit hamster horse
 """.split())
 
@@ -31,7 +36,7 @@ THINGS = set("""
 ORDINARY = set("""
     set case light watch ring game weight net ball board map unit stand holder maker cleaner filter player
     picture glass box frame tool drill bat pen mouse cover iron plant blind trunk mat drum plate
-    house apartment remote
+    house apartment remote dress suit cap belt land plot shop chain battery motor gold silver
 """.split())
 
 # Two known words that are really one thing.
@@ -39,7 +44,10 @@ ONE_THING = {
     "table lamp", "desk lamp", "bed lamp", "table fan", "sofa bed", "desk chair", "tv table",
     "computer table", "laptop table", "bed table", "computer chair", "computer desk", "mixer grinder",
     "fish tank", "phone holder", "plant pot", "glass table", "book shelf", "cooler fan", "light bulb",
-    "board game", "tv remote", "house plant", "dog house", "dog bed", "cat tree", "bike helmet", "car stereo",
+    "gold chain", "gold ring", "gold bangle", "gold necklace", "gold earring", "silver anklet", "silver plate",
+    "silver glass", "silver bowl", "silver chain", "bullock cart", "pump set", "water motor", "motor pump", "car battery",
+    "inverter battery", "carrom board", "ox cart", "tractor trolley", "motor cycle", "motor bike", "sofa chair",
+    "induction stove", "board game", "tv remote", "house plant", "dog house", "dog bed", "cat tree", "bike helmet", "car stereo",
 }
 
 # These join onto the word before them: a lamp stand, a tea set, a guitar case.
@@ -59,13 +67,53 @@ MISHEARD = {
     "limp": "lamp", "french": "fridge", "bridge": "fridge", "frig": "fridge", "dusk": "desk", "disk": "desk",
     "disc": "desk", "bad": "bed", "rag": "rug", "rock": "rug", "cattle": "kettle", "settle": "kettle",
     "psycho": "cycle", "recycle": "cycle", "sickle": "cycle", "cheer": "chair", "sofar": "sofa", "sova": "sofa",
-    "matress": "mattress", "wordrobe": "wardrobe",
+    "address": "dress", "bomb": "balm", "matress": "mattress", "wordrobe": "wardrobe",
 }
 
 MONEY = set("""
     rupee rupees rs inr dollar dollars euro euros pounds money cash bill bills rent deposit loan loans debt debts
     emi salary savings payment payments
 """.split())
+
+NUMBERS = set("two three four five six seven eight nine ten 2 3 4 5 6 7 8 9 10".split())
+
+# Hindi words people mix into English, turned into English before the rules look. Longer phrases come first.
+HINDI = [
+    (r"\b(?:phone|call) (?:rakho|rakh do|rakhiye|kaato|kaat do|kaat dijiye|band karo)\b", "hang up"),
+    (r"\bawaa?z (?:nahi|nahin) (?:aa|aati)\b.*|\bsunai (?:nahi|nahin)\b.*", "can you hear me"),
+    (r"\b(?:phir se|fir se|dobara|dubara)(?: (?:bolo|boliye|batao|bataiye))?\b", "say that again"),
+    (r"\b(?:pata nahin?|nahin? pata|malum nahin?|maloom nahin?)\b", "don't know"),
+    (r"\b(?:mujhe )?man[zj]oor(?: hai)?\b", "i agree"), (r"\bjaldi\b", "quickly"), (r"\bmera hi\b", "mine"),
+    (r"\b(?:nahin? badalna|badalna nahin?(?: hai)?|mat badl[oi]?)\b", "no swap"),
+    (r"\bkoi baat nahin?\b|\bkoi dikkat nahin?\b", "no problem"),
+    (r"\babhi nahin?\b", "not now"), (r"\bbaad me(?:in)?\b", "later"), (r"\bmat (?:karo|karna|kijiye)\b", "don't"),
+    (r"\bkitne (?:sawaa?l|questions?)\b.*", "how many questions"),
+    (r"\b(?:aap )?kaun(?: (?:bol rah[aei]|baat kar rah[aei]))?(?: hai| hain| ho)?\b", "who is this"),
+    (r"\b(?:ruko|rukiye|ruk jao|ruk jaiye|ek (?:minute|min|second|sec))\b", "one minute"),
+    (r"\bmatlab(?: kya)?(?: hai)?\b|^kya(?: bola| kaha)?\W*$", "what"),
+    (r"\b(?:shuru karo|shuru kijiye|bolo|boliye|bataiye|batao)\b", "go ahead"),
+    (r"\b(?:kuch|koi|jo) bhi\b", "anything"), (r"\bsab(?: kuch)?\b", "everything"), (r"\bdono\b", "both"),
+    (r"\bpe?a?hl[aei](?: ?wal[aei])?\b", "the first one"), (r"\bd(?:oo|u)sr[aei](?: ?wal[aei])?\b", "the second one"),
+    (r"\bbadal (?:do|lo|dijiye|dunga|dungi)\b|\bbadl(?:o|unga|ungi)\b", "swap"),
+    (r"\brakh (?:lo|lunga|lungi|leta|leti)\b|\brakh(?:unga|ungi|o)\b", "keep"),
+    (r"\b(?:theek|thik|sahi|accha|acha)(?: hai| he)\b|\b(?:bilkul|chalega|chalo|sahi|accha|acha)\b", "okay"),
+    (r"\badjust kar (?:lenge|lunga|lungi)\b", "okay"), (r"\bgalat(?: hai)?\b", "wrong"),
+    (r"\bbas(?: itna(?: hi)?| ho gaya)?(?: hai)?\b", ", that's all"),
+    (r"\b([a-z]+(?: machine| table| stove)?) (?:ko )?(?:hata|nikaa?l) (?:do|dijiye|dena)\b|\b(?:hatao) ([a-z]+)", r"remove \1\2"),
+    (r"\b([a-z]+(?: machine| table| stove)?) (?:bhi )?(?:daa?l|jod|likh|add kar) (?:do|dijiye|dena)\b", r"add \1"),
+    (r"\b([a-z]+(?: machine| table| stove)?) nahin? chahiye\b", r"don't want \1"),
+    (r"\b([a-z]+(?: machine| table| stove)?) nahin? (?:hai|hain)\b", r"don't have \1"),
+    (r"^([a-z]+(?: machine| table| stove)?) nahin?,? ([a-z]+(?: machine| table| stove)?)\W*$", r"\2, not \1"),
+    (r"\bnahin?\b|\bnai\b", "no"), (r"\b([a-z]+) bhi\b", r"also \1"), (r"\baur\b", "and"),
+    (r"\b(?:h[au]maa?re|mere) paas\b", "we have"), (r"\b(?:mer[aei]|h[au]maa?r[aei]|apn[aei])\b", "my"),
+    (r"\bmujhe\b", "i want"), (r"^(?:haa?n ?ji|haa?n|ji)(?: haa?n)?\b", "yes"),
+    (r"\b(?:chahiye|hai|hain|toh|na|ji|yaar|beta|beti|bhaiya|bhaiyya|didi)\b", " "), (r"\bek\b", "one"),
+    (r"\bdo (?=kurs|mez|palang|pankh|gaa?y|bakri|bhains)", "two "),
+    (r"\bpankh[ae]\b", "fan"), (r"\bkursi(?:y[ao]n?)?\b", "chair"), (r"\bmez\b", "table"), (r"\b(?:palang|khaa?t)\b", "bed"),
+    (r"\bchulha\b", "stove"), (r"\bbartan\b", "utensils"), (r"\bsilai machine\b", "sewing machine"),
+    (r"\bgaa?di\b", "car"), (r"\b(?:ghar|makaa?n)\b", "house"), (r"\b[zj]ameen\b", "land"), (r"\bdukaa?n\b", "shop"),
+    (r"\bgaa?y\b", "cow"), (r"\bbhains\b", "buffalo"), (r"\bbakri\b", "goat"), (r"\bbistar\b", "mattress"),
+]
 
 # Words that can stand around a thing's name without being part of it: "ok, just share the fridge".
 PADDING = set("""
