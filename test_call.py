@@ -127,7 +127,7 @@ def test_finding_things(said, things):
 def test_money_is_not_a_thing():
     call = Conversation()
     heard = call.reply("my dog, 5,000 rupees and the wifi bill")
-    assert "left out the 5000 rupees and the wifi bill" in heard and call.things == ["dog"]
+    assert "left out the 5000 rupees and the wifi bill" in heard and "not money" in heard and call.things == ["dog"]
 
 
 LIST = ["fridge", "farm", "study table", "cycle"]

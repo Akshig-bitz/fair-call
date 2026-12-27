@@ -6,8 +6,13 @@ questions, and get a split that is **proven fair from your own answers**.
 For flatmates moving out, siblings, or anyone who has to split things and would
 rather not argue about it.
 
-**Status:** solo mode is built: you are real, and two pretend housemates (Riya
-and Kabir) answer in the background. Calling a real group is next.
+There are two ways to use it:
+
+- **Solo:** you are real, and two pretend flatmates (Riya and Kabir) answer in
+  the background. Good for trying it out.
+- **Group:** it rings two or three real people separately, asks each one a few
+  questions, then calls everyone back with one split. Nobody hears what anyone
+  else said.
 
 ## How it works
 
@@ -33,12 +38,24 @@ python3 -m venv .venv
 source .venv/bin/activate
 python3 -m pip install -r requirements.txt
 python3 play.py              # the whole call, by typing
+python3 play.py group        # a whole group, typing for each person in turn
 python3 -m pytest -q         # automatic checks
 ```
 
 For real calls, copy `.env.example` to `.env`, fill it in, run
 `python3 server.py`, and point your Twilio number's voice webhook at
 `https://YOUR-HOST/voice`.
+
+For a group, add these to `.env` and run `python3 group_call.py` while the
+server is running. Ask everyone first if they're happy to be called.
+
+```
+MY_NAME=Asha
+GROUP=Riya:+919800000000, Kabir:+919900000000
+```
+
+It only rings the numbers in that file. If someone doesn't pick up, it tries
+again, and if they say no, it doesn't ring them any more.
 
 ## Tested on made-up families
 
