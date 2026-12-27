@@ -4,6 +4,8 @@
   2. We tell it to open a live line to /live using Conversation Relay.
   3. Twilio turns speech into text, we reply with text, Twilio speaks it.
 
+For a group (see group.py), group_call.py asks /start, and we ring everyone ourselves.
+
 Run:  python3 server.py
 """
 import asyncio
@@ -17,11 +19,14 @@ from datetime import date
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
+from twilio.base.exceptions import TwilioRestException
 from twilio.request_validator import RequestValidator
+from twilio.rest import Client
 from twilio.twiml.voice_response import Connect, VoiceResponse
 
 from ai import from_settings
 from conversation import Conversation
+from group import Group, GroupCall, read_people
 from words import EXPECT
 
 load_dotenv()
@@ -47,11 +52,19 @@ AFTER_BYE = 2   # how long we stay on the line after the goodbye
 TOO_SOON = 1.2  # words this soon after our reply can't be an answer to it: they're finishing their sentence
 SLOW = 1.5      # if a reply takes longer than this, say "one second"
 
+# Group calls, also in seconds.
+RETRY = float(os.getenv("RETRY_SECONDS", "60"))    # before ringing someone again who didn't answer
+LATER = float(os.getenv("LATER_SECONDS", "600"))   # when they asked us to call back later
+BREATHER = 4        # between two calls to the same phone
+LONGEST_CALL = 600  # after this we stop waiting to hear that a call is over
+
 # The recogniser expects American English unless we tell it where the caller is.
 ACCENTS = {"+91": "en-IN", "+44": "en-GB", "+61": "en-AU", "+64": "en-NZ"}
 
 passes = {}  # one-time passes, so only calls we answered can open the live line
 today = {"date": None, "calls": 0}
+rings = {}   # the group calls that are ringing or talking now
+running = {"group": None}  # the group we're ringing now. One at a time
 
 
 def speaking_time(text):
@@ -97,11 +110,17 @@ def health():
     return {"fair_call": "running"}
 
 
+async def signed(request):
+    """True if this came from someone who knows our Twilio token: Twilio itself, or group_call.py."""
+    query = f"?{request.url.query}" if request.url.query else ""
+    return bool(AUTH_TOKEN) and RequestValidator(AUTH_TOKEN).validate(
+        f"https://{HOST}{request.url.path}{query}", dict(await request.form()),
+        request.headers.get("X-Twilio-Signature", ""))
+
+
 @app.post("/voice")
 async def voice(request: Request):
-    form = dict(await request.form())
-    signature = request.headers.get("X-Twilio-Signature", "")
-    if not AUTH_TOKEN or not RequestValidator(AUTH_TOKEN).validate(f"https://{HOST}/voice", form, signature):
+    if not await signed(request):
         return Response("Not from Twilio", status_code=403)
 
     answer = VoiceResponse()
@@ -113,10 +132,10 @@ async def voice(request: Request):
     today["calls"] += 1
 
     now = time.monotonic()
-    for old in [p for p, made in passes.items() if now - made > 60]:
+    for old in [p for p, (made, _) in passes.items() if now - made > 60]:
         del passes[old]
     ticket = secrets.token_urlsafe(24)
-    passes[ticket] = now
+    passes[ticket] = (now, request.query_params.get("ring"))
     connect = Connect()
     connect.conversation_relay(
         url=f"wss://{HOST}/live", tts_provider="ElevenLabs", voice=VOICE,
@@ -139,9 +158,14 @@ async def live(socket: WebSocket):
         setup = {}
     ticket = (setup.get("customParameters") or {}).get("ticket")
     try:
-        if setup.get("type") != "setup" or passes.pop(ticket, None) is None:
+        allowed = passes.pop(ticket, None)
+        if setup.get("type") != "setup" or allowed is None:
             return await socket.close(1008)
-        line = Line(socket, setup)
+        ring = rings.get(allowed[1])
+        if allowed[1] and not ring:
+            return await socket.close(1008)
+        call = ring.pick_up() if ring else Conversation(ai)
+        line = Line(socket, setup, call)
         try:
             await asyncio.wait_for(line.run(), MOST_SECONDS)
         except asyncio.TimeoutError:
@@ -152,13 +176,93 @@ async def live(socket: WebSocket):
         pass  # the caller hung up
 
 
+# ---------------------------------------------------------------- ringing a group
+
+class Ring:
+    """One call we make to one person of a group."""
+
+    def __init__(self, group, person):
+        self.group, self.person, self.call = group, person, None
+        self.over = asyncio.Event()
+
+    def pick_up(self):
+        self.call = GroupCall(self.group, self.person.name, ai)
+        return self.call
+
+
+@app.post("/start")
+async def start(request: Request):
+    """group_call.py asks us to ring the group in .env. Nobody else can, and no other numbers are ever rung."""
+    if not await signed(request):
+        return Response("Not allowed", status_code=403)
+    if running["group"] and not running["group"].done():
+        return {"problem": "A group is already being called. Wait for it to finish, or restart server.py."}
+    load_dotenv(override=True)  # so changes to the names or numbers count at once
+    try:
+        people = read_people(os.getenv("MY_NAME", ""), os.getenv("MY_PHONE", ""), os.getenv("GROUP", ""))
+    except ValueError as error:
+        return {"problem": str(error)}
+    running["group"] = asyncio.create_task(ring_group(Group(people)))
+    return {"calling": [p.name for p in people]}
+
+
+@app.post("/ended")
+async def ended(request: Request):
+    """Twilio tells us a call is over, or that nobody picked up."""
+    if not await signed(request):
+        return Response("Not from Twilio", status_code=403)
+    ring = rings.get(request.query_params.get("ring"))
+    if ring:
+        print(f"{ring.person.name}'s call:", (await request.form()).get("CallStatus"))
+        ring.over.set()
+    return Response(status_code=204)
+
+
+async def ring_group(group):
+    """Keep ringing whoever is next until everyone has heard the result."""
+    try:
+        while people := group.next_calls():
+            # The same phone can't take two calls at once, so ring each number only once at a time.
+            by_number = {p.number: p for p in reversed(people)}
+            await asyncio.gather(*(ring_one(group, p) for p in by_number.values()))
+            await asyncio.sleep(BREATHER)
+        print("\nThe group is done.\n" + group.report())
+    except TwilioRestException as error:
+        print(f"\nTwilio said no: {error.msg} (code {error.code}). I've stopped calling this group.")
+    except Exception:
+        traceback.print_exc()
+        print("\nSomething broke, so I've stopped calling this group.")
+
+
+async def ring_one(group, person):
+    if person.tries:
+        await asyncio.sleep(LATER if person.later else RETRY)
+    ring, key = Ring(group, person), secrets.token_urlsafe(8)
+    rings[key] = ring
+    try:
+        print(f"Ringing {person.name}")
+        await asyncio.to_thread(dial, person.number, key)
+        await asyncio.wait_for(ring.over.wait(), LONGEST_CALL)
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        del rings[key]
+    group.finish(person.name, ring.call)
+
+
+def dial(number, key):
+    client = Client(os.getenv("TWILIO_ACCOUNT_SID"), AUTH_TOKEN)
+    client.calls.create(to=number, from_=os.getenv("TWILIO_NUMBER"), url=f"https://{HOST}/voice?ring={key}",
+                        status_callback=f"https://{HOST}/ended?ring={key}", timeout=30, time_limit=480)
+
+
 # ---------------------------------------------------------------- one live call
 
 class Line:
     """Carries words between Twilio and the conversation, and keeps the timing polite."""
 
-    def __init__(self, socket, setup):
-        self.socket, self.call = socket, Conversation(ai)
+    def __init__(self, socket, setup, call):
+        self.socket, self.call = socket, call
         them = "to" if str(setup.get("direction")).startswith("outbound") else "from"
         number = str(setup.get(them) or "")
         self.accent = next((accent for code, accent in ACCENTS.items() if number.startswith(code)), None)
@@ -276,7 +380,8 @@ class Line:
         text, heard = await thinking, self.call.heard
         if SHOW_WORDS:
             print("\nheard:", words, "(the rest of that sentence)" if continued else "")
-            print("took it as:", heard and heard.kind, "(asked the AI)" if heard and heard.by_ai else "")
+            print("took it as:", heard and heard.kind if text else "just saying goodbye",
+                  "(asked the AI)" if text and heard and heard.by_ai else "")
         print(f"replied in {time.monotonic() - started:.2f}s")
         if not text:
             return self.wait(self.quiet())  # they were only saying goodbye too
@@ -321,7 +426,7 @@ class Line:
             return await self.say("Okay. Thanks for calling Fair Call. Goodbye!")
         if self.nudges > 2:
             self.call.done = True
-            return await self.say("I can't hear anyone, so I'll hang up now. Ring back any time.")
+            return await self.say("I can't hear anyone, so I'll hang up now. Take care.")
         await self.say("Are you still there? " + self.call.current())
 
 
