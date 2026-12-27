@@ -49,6 +49,7 @@ KINDS = {
     "pick": "they named the one thing they'd most hate to lose. Put it in add, spelled as on the list",
     "a": "they'd rather have option_a, or keep it",
     "b": "they'd rather have option_b, or swap for it",
+    "refuse": "they can't take or use a thing, or don't want to get it themselves. Put it in add, spelled as on the list",
     "same": "they like both options equally",
     "unsure": "they can't decide, or would rather not answer",
     "undo": "they want to take back or change an earlier answer",
@@ -69,11 +70,12 @@ ABOUT_THE_LIST = ["edit", "change", "read_list"]
 AT = {
     "things": ["things", "example", "yes", "unsure"],
     "confirm": ["yes", "no", "things"],
-    "favourite": ["pick", "unsure"],
-    "question": ["a", "b", "same", "unsure", "undo", "why", "restart"],
+    "cannot": ["refuse", "no", "yes"],
+    "favourite": ["pick", "unsure", "refuse"],
+    "question": ["a", "b", "same", "unsure", "undo", "why", "restart", "refuse"],
     "who": ["yes", "no"], "willing": ["yes", "no"], "later": ["yes", "no"],
-    "agree": ["yes", "disagree", "why"],
-    "wrap": ["done", "why", "undo", "restart", "disagree"],
+    "agree": ["yes", "disagree", "why", "refuse"],
+    "wrap": ["done", "why", "undo", "restart", "disagree", "refuse"],
 }
 
 
@@ -172,6 +174,9 @@ def check(answer, kinds, things):
         if add or remove or money:
             return Heard("edit", add=add, remove=remove, money=money, by_ai=True)
         return Heard("change", by_ai=True)
+    if kind == "refuse":
+        refused = [t for t in things if t in {on_list(n, things) for n in add} | set(remove)]
+        return Heard("refuse", things=refused, how="maybe", by_ai=True) if refused else unclear
     if kind == "pick":
         picked = {on_list(n, things) for n in add} - {None}
         return Heard("pick", things=list(picked), by_ai=True) if len(picked) == 1 else unclear

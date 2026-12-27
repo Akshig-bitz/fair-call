@@ -469,7 +469,7 @@ COMMANDS = [
 NOT_A_CHOICE = (r"\b(but|except|unless|although|though|pass on|hate|dislike|sister|brother|mom|mum|dad|mother|father|"
                 r"wife|husband|flatmates?|roommates?|friend|riya|kabir|he|she|they|him|her|them|broken|useless|ugly|rubbish|"
                 r"^is (the|it|that)|(big|new|old) or (small|old|new)|no (space|room|use)|already (have|got|own)|have my own|price|(not|doesn'?t|don'?t) work(ing)?|"
-                r"is (very |too |so |quite )?(old|slow|bad|small|heavy|damaged|dirty|spoil(ed|t))|are needed)\b")
+                r"is (very |too |so |quite )?(big|bulky|large|old|slow|bad|small|heavy|damaged|dirty|spoil(ed|t))|are needed)\b")
 # "My wife wants the fridge" doesn't make it their favourite. "My mother gave me the ring" does.
 SOMEONE_ELSE = (r"\b(?:wife|husband|mother|father|mom|mum|dad|sister|brother|son|daughter|friend|flatmate|he|she|they)"
                 r"(?:'s| \w+)? (?:wants?|needs?|likes?|loves?|should (?:get|have))\b|"
@@ -571,6 +571,32 @@ def which_item(text, items):
         return None
     found = mentioned(text, items)
     return found[0] if len(found) == 1 else None
+
+
+# ---------------------------------------------------------------- "I can't take that"
+
+CANT_TAKE = (r"\b(?:can'?t|cannot|can not|couldn'?t|won'?t be able to|unable to|not able to) (?:really |even )?(?:take|carry|use|fit|move|"
+             r"bring|transport|shift|manage|store|accommodate|ride|drive|operate)\b(?! without)|\b(?:won'?t|will not|doesn'?t|does not) fit\b|"
+             r"\bno (?:space|room|place|use) (?:for|of)\b|\bof no use\b|\bnever use\b|\bdon'?t (?:know how to )?(?:use|ride|drive)\b")
+# These could be about wanting it less, so we check first.
+MAY_NOT_WANT = (r"\b(?:don'?t|do not) (?:want|need)(?! to\b)|\balready (?:have|got|own)\b|\bhave my own\b|\bnot for me\b|\buseless\b|"
+                r"\bwhat will i do with\b|\btoo (?:big|heavy|bulky|old)\b|\b(?:don'?t|do not) give (?:me|it to me)\b")
+WHERE_IT_ENDS = r"\b(?:but|so|because|since|then|only|just|i'?d|i want|i would|i'?ll|i will|give me)\b|[.;!?]"
+
+
+def refusal(text, things, cue):
+    """The things they say they can't take, like "the fridge" in "I can't carry the fridge, I'm going by train"."""
+    match = re.search(cue, text)
+    if not match or re.match(r" ?any(?:thing|one)? (?:else|more|other)\b", text[match.end():]):
+        return []
+
+    def named(part):
+        return [t for t in mentioned(part, things) if clearly(part, t)]
+    if re.match(r" ?any(?:thing| of (?:it|them|these|this))?\b(?! else)", text[match.end():]) or re.match(
+            r" ?(?:these|all of (?:it|them|these|this))\b", text[match.end():]):
+        return list(things)
+    return (named(re.split(WHERE_IT_ENDS, text[match.end():])[0])
+            or named(re.split(r"[.;!?]|\bbut\b", text[:match.start()])[-1]))
 
 
 # ---------------------------------------------------------------- everything else people say
@@ -709,6 +735,19 @@ def hear(said, stage, things=(), question=None, previous=None, waiting=None, add
     if re.fullmatch(r"(?:please |and |also )*", re.sub(TO_THE_LIST, "", plain)) and plain:
         return Heard("fragment")  # just "to the list": the end of something they already said
 
+    if waiting and waiting[0] in ("refuse", "nothing"):  # "Should I make sure you don't get the fridge?"
+        named = mentioned(text, things)
+        if not named and re.search(YES, text) or re.search(CANT_TAKE, text):
+            return Heard("refuse", things=waiting[1], how="sure")
+        if not named and re.search(NO, text):
+            return Heard("never_mind")
+        waiting = None
+    if stage in ("cannot", "favourite", "question", "wrap", "agree") and not waiting:
+        refused = refusal(text, things, CANT_TAKE)
+        maybe = [] if refused or stage == "question" else refusal(text, things, MAY_NOT_WANT)
+        if refused or maybe:
+            return Heard("refuse", things=refused or maybe, how="" if refused or stage == "cannot" else "maybe")
+
     # "I want the study table" is about who gets it, even if we've just asked what to change on the list.
     wanted = mentioned(text, things) if waiting and re.search(WANTS, text) and "list" not in text else []
     if wanted and not any(n not in things and known(n) and not on_list(n, things) for n in names_in(text, things)[0]):
@@ -734,6 +773,10 @@ def hear(said, stage, things=(), question=None, previous=None, waiting=None, add
     for kind, pattern in ASKS:
         if re.search(pattern, text) and not (stage == "wrap" and kind in ("ask_how", "ask_long")):
             return Heard(kind)
+    if stage == "agree" and re.search(r"\bno money\b|\b(?:don'?t|not) (?:want|need|about) (?:any |the )?money\b", text):
+        return Heard("yes" if re.search(r"\b(?:yes|okay|ok|fine|happy)\b", text) else "unclear")
+    if stage == "agree" and re.search(r"\b(?:pay|pays|paid|compensat\w+|make up for)\b", text):
+        return Heard("money")
     if stage not in ("things", "who", "willing", "later") and any(w in MONEY for w in re.findall(r"[a-z]+", text)):
         return Heard("money")
     if waiting:
@@ -815,6 +858,13 @@ def _answering(text, things, question, previous):
         earlier = mentioned(corrects[1] or corrects[2], sorted(previous.a | previous.b))
         if earlier:
             return Heard("undo", things=earlier)  # "no, I said the lamp", about the question before
+    unwanted = refusal(text, things, MAY_NOT_WANT) if meant is None else []
+    if unwanted:  # "I don't want the fridge, give me the cooler" is an answer. "I don't want the fridge" may be more
+        others = [t for t in mentioned(text, question.a | question.b) if t not in unwanted]
+        for side, against in ((question.a, question.b), (question.b, question.a)):
+            if others and set(others) <= side and set(unwanted) <= against:
+                return Heard("a" if side is question.a else "b")
+        return Heard("refuse", things=unwanted, how="maybe")
     elsewhere = mentioned(text, things)
     if meant is None and elsewhere and not set(elsewhere) & (question.a | question.b):
         return Heard("elsewhere", things=elsewhere)
@@ -894,7 +944,24 @@ def _agreeing(text, things, question, previous):
     return Heard("disagree", things=about) if about else None
 
 
-_BY_STAGE = {"who": _yes_or_no, "willing": _yes_or_no, "agree": _agreeing,
+def _refusing(text, things, question, previous):
+    """We asked if there's anything they can't take, or don't want."""
+    named = mentioned(text, things)
+    fine = re.search(r"\b(?:can|will) (?:take|use|carry|manage)\b|\b(?:want|like|love|need|okay|ok|fine|good|no problem)\b", text)
+    if named and (not fine or re.search(r"\b(?:except|apart from|other than|besides|not)\b", text)):
+        about = {w for t in named for w in t.split()} | {"except", "apart", "besides"}
+        extra = [w for w in re.findall(r"[a-z']+", text) if singular(w) not in about and w not in about | TALK]
+        clear = all(clearly(text, t) for t in named) and not extra  # "turn off the TV" isn't for us, so check
+        return Heard("refuse", things=named, how="" if clear else "maybe")
+    command = _command(text)
+    if command == "repeat":
+        return Heard("repeat")
+    if command or fine or _content(text) or re.search(NO, text) or re.search(r"\b(?:nothing|none|everything|all|any)\b", text):
+        return Heard("no")
+    return Heard("yes") if re.search(YES, text) else None
+
+
+_BY_STAGE = {"cannot": _refusing, "who": _yes_or_no, "willing": _yes_or_no, "agree": _agreeing,
              "later": lambda text, things, question, previous: _yes_or_no(text, things, "later", previous),
              "things": _listing, "confirm": _confirming, "favourite": _choosing,
              "question": _answering, "wrap": _wrapping}

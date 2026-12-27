@@ -11,12 +11,13 @@ Three rules keep a call from going wrong:
   - The list changes only when the caller asks, and it says exactly what changed.
   - Changing the list keeps every answer that still makes sense.
 """
+import re
 from copy import deepcopy
 
 import numpy as np
 
 from engine import FairSplit
-from listen import Heard, alike, hear, known
+from listen import Heard, alike, hear, known, mentioned
 from words import MONEY
 
 YOU = "You"
@@ -75,6 +76,8 @@ class Conversation:
         self.engine = self.split = self.question = self.previous = None
         self.asked = 0
         self.misses = 0        # replies in a row we couldn't use
+        self.cant = set()      # things they can't take, said before the questions began
+        self.refused = ()      # what they've only just refused, so "go back" can undo it
         self.unsure = 0        # questions they couldn't choose an answer to
         self.guess = None      # the favourite we think we heard, until they say it's right
         self.lost = 0          # questions in a row we had to give up on
@@ -130,6 +133,9 @@ class Conversation:
 
     def _understand(self, said):
         """Simple rules first, because they're instant. The AI helps when they aren't sure."""
+        back = self._taking_back(said)
+        if back:
+            return Heard("allow", things=back)
         heard = hear(said, self.stage, self.things, self.question, self.previous, self.waiting, self.added)
         if self.ai and (heard is None or not heard.sure):
             heard = self.ai.hear(said, self.stage, self.things, self.question, self.waiting, self.current()) or heard
@@ -147,6 +153,9 @@ class Conversation:
         self.reasked = False
         if heard.kind in ABOUT:
             return f"{self.about[heard.kind]} {self.current()}"
+        refused, self.refused = self.refused, ()
+        if heard.kind == "undo" and refused:
+            return self._on_allow(Heard("allow", things=list(refused)))
         if heard.kind == "unclear" and waiting:
             return self._unclear_change(waiting)
         # Some replies mean the same thing all through the call. The rest depend on where we are.
@@ -183,6 +192,10 @@ class Conversation:
         """The question we're waiting on, in as few words as possible."""
         if self.waiting:
             how, target = self.waiting
+            if how == "refuse":
+                return f"Should I make sure you don't get {self._the(target)}?"
+            if how == "nothing":
+                return "Just to check, you don't want anything from the list at all?"
             if target:
                 return f"What should it be instead of {listing([target])}?"
             return {"add": "What should I add?", "remove": "Which one should I take off?",
@@ -296,6 +309,8 @@ class Conversation:
             self.waiting = waiting
             return f"Sorry, I didn't catch that. {self.current()} Or say never mind."
         self.misses = 0
+        if waiting[0] in ("refuse", "nothing"):
+            return "Okay, let's go on. " + self.current()
         if self.stage == "confirm":
             return self._start("Let's go with the list we have. You can change it later.")
         return "Let's leave the list for now. " + self.current()
@@ -336,6 +351,48 @@ class Conversation:
         self._set_things(things, renamed)
         self.added = new
         return self._carry_on(" ".join(said))
+
+    # ---- things they can't take
+
+    def _on_refuse(self, heard):
+        """ "I can't take the fridge, I'm going by train." Make sure they never get it."""
+        things = [t for t in self.things if t in heard.things]
+        self._understood()
+        if not self.engine:
+            self.cant |= set(things)
+            return f"Okay, I'll make sure you don't get {self._the(things)}. {self.current()}"
+        everything = set(things) | self.engine.cannot[self.me] >= set(self.things)
+        if heard.how != "sure" and (everything or heard.how == "maybe"):
+            self.waiting = ("nothing" if everything else "refuse", things)
+            return self.current()
+        self.engine.refuse(self.me, things)
+        self.refused, self.previous = tuple(things), None
+        return self._ask_on("Okay, then I'll split it between the others." if everything else
+                            f"Okay, I'll make sure you don't get {self._the(things)}.")
+
+    def _taking_back(self, said):
+        """ "Actually, I can take the fridge." """
+        refused = [t for t in self.things if t in self.engine.cannot[self.me]] if self.engine else []
+        can = re.search(r"\bi (?:can|could|will|do|might)(?: \w+)? (?:take|use|carry|manage|want|need)\b", said.lower())
+        return mentioned(said.lower(), refused) if refused and can else []
+
+    def _on_allow(self, heard):
+        self._understood()
+        self.engine.allow(self.me, heard.things)
+        self.cant -= set(heard.things)
+        return self._ask_on(f"Okay, you could get {self._the(heard.things)} again.")
+
+    def _ask_on(self, opening):
+        """Go on with the questions, wherever we were."""
+        if self.stage in ("favourite", "cannot"):
+            return self._ask_favourite(opening)
+        return self._next(opening)
+
+    def _ask_favourite(self, opening):
+        if len(set(self.things) - self.engine.cannot[self.me]) < 2:
+            return self._next(opening)  # there's nothing to choose between
+        self.stage = "favourite"
+        return f"{opening} So, which one would you most hate to lose?"
 
     def _on_things(self, heard):
         """They named several things at once: a first list, or the whole list again."""
@@ -440,7 +497,9 @@ class Conversation:
         self.question = self.split = self.previous = None
         self.explained = self.compared_sets = False
         self.asked = 0
+        cant = set(self.engine.cannot[self.me]) if self.engine else self.cant
         self.engine = FairSplit([self.me, *self.others], self.things, seed=int(self.rng.integers(1 << 30)))
+        self.engine.refuse(self.me, cant)
         for name in self.others:
             before = self.tastes.get(name, {})
             self.tastes[name] = {t: before.get(t, float(self.rng.exponential())) for t in self.things}
@@ -610,8 +669,22 @@ class Conversation:
     def _result(self):
         """Short on purpose. The reasons come if they ask why."""
         shares = ", and ".join(f"{name} gets {self._the(self.split[name])}" for name in self.others)
-        return (f"I've got a split I can prove is fair. You get {self._the(self.split[self.me])}. "
-                f"{shares}. Nothing's final unless everyone agrees.")
+        mine = self._the(self.split[self.me]) if self.split[self.me] else "nothing, as you asked"
+        return (f"I've got a split I can prove is fair. You get {mine}. {shares}.{self._notes()} "
+                "Nothing's final unless everyone agrees.")
+
+    def _notes(self):
+        """What an honest person would add: things nobody can take, and one thing that outweighs the rest."""
+        notes, left = "", self.engine.leftover
+        if left:
+            notes += (f" Nobody can take {self._the(left)}, so I've left {'them' if len(left) > 1 else 'it'} out. "
+                      "You could sell or give that away.")
+        big = self.engine.uneven(self.split, self.me)
+        if big:
+            who = next(name for name in self.others if big in self.split[name])
+            notes += (f" I should be honest: {listing([big])} seems to matter a lot to you, and {who} gets it. "
+                      "So you may feel you got less. You could ask to even that out with some money.")
+        return notes
 
     def _at_wrap(self, heard):
         if heard.kind in ("done", "no"):
@@ -643,7 +716,9 @@ class Conversation:
                  "you wouldn't want to swap with them."]
         for reason in self.engine.reasons(self.split, self.me):
             told = " and ".join(f"{self._the(f.better)} over {self._the(f.worse)}" for f in reason["facts"][:3])
-            if told:
+            if reason["kind"] == "nothing to envy":
+                lines.append(f"{reason['other']} has nothing you said you could take.")
+            elif told:
                 lines.append(f"With {reason['other']}, I know that because you'd pick {told}.")
             elif len(self.split[reason["other"]]) == 1:
                 lines.append(f"{reason['other']} only has one thing, so without it there's nothing to envy.")
