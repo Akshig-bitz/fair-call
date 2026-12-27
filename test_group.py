@@ -35,7 +35,7 @@ def answer(call, taste, happy="yes"):
     if call.stage == "question":
         q = call.question
         return "the first one" if worth(taste, q.a) >= worth(taste, q.b) else "the second one"
-    return happy if call.stage == "agree" else "yes"
+    return happy if call.stage == "agree" else "no" if call.stage == "cannot" else "yes"
 
 
 def talk(group, name, taste, happy="yes", heard=None):
@@ -100,8 +100,8 @@ def real_group():
     """The first group that was rung on real phones, up to the result."""
     group = new_group("Akshata", "Riya", "Kabir")
     lines = {
-        "Akshata": ["Yes.", "a jeans, a box, an umbrella, a balm, a charger, a bag and a t shirt", "Yes.", "The bag."],
-        "Riya": ["Yes.", "Yes.", "The umbrella."], "Kabir": ["Yes.", "Yes.", "The jeans."]}
+        "Akshata": ["Yes.", "a jeans, a box, an umbrella, a balm, a charger, a bag and a t shirt", "Yes.", "No.", "The bag."],
+        "Riya": ["Yes.", "Yes.", "No.", "The umbrella."], "Kabir": ["Yes.", "Yes.", "No.", "The jeans."]}
     answers = {
         "Akshata": [("jeans", "umbrella"), ("jeans", "balm"), ("t shirt", "umbrella"), ("jeans box", "bag"),
                     ("jeans charger", "bag"), ("jeans", "box"), ("t shirt", "box")],
@@ -219,7 +219,7 @@ def test_people_can_say_no_or_later():
 def test_cut_off_calls_carry_on():
     group = new_group()
     call = GroupCall(group, "Asha", seed=1)
-    for said in ["yes", LIST, "yes", "the sofa", "the first one"]:
+    for said in ["yes", LIST, "yes", "no", "the sofa", "the first one"]:
         call.reply(said)
     group.finish("Asha", call)  # the line drops here
     call = GroupCall(group, "Asha", seed=1)
@@ -250,7 +250,7 @@ def at_question(name="Riya"):
     group = new_group()
     talk(group, "Asha", tastes(group, 1)["Asha"])
     call = GroupCall(group, name, seed=1)
-    for said in ["yes", "sure", "the sofa"]:
+    for said in ["yes", "sure", "no", "the sofa"]:
         call.reply(said)
     return group, call
 
@@ -289,7 +289,7 @@ def test_agreeing_before_hearing_it_all_does_not_count():
 def test_half_a_sentence_never_undoes_someone_else():
     group, riya = at_question("Riya")
     kabir = GroupCall(group, "Kabir", seed=2)
-    kabir.reply("yes"), kabir.reply("sure")
+    kabir.reply("yes"), kabir.reply("sure"), kabir.reply("no")
     riya.reply("the first one")
     kabir.reply("the desk")  # Kabir answers while Riya is still finishing her sentence
     before = list(group.engine.facts["Kabir"])

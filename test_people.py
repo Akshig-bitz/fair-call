@@ -59,7 +59,7 @@ def test_a_name_is_not_a_number_or_a_place():
 def second_call():
     group = Group([Person("Sunita"), Person("Ramesh"), Person("Farhan")])
     call = GroupCall(group, "Sunita", seed=1)
-    for said in ["yes", "fridge, cooler, sofa, inverter and a water motor", "yes", "the fridge"]:
+    for said in ["yes", "fridge, cooler, sofa, inverter and a water motor", "yes", "no", "the fridge"]:
         call.reply(said)
     while not call.done:
         call.reply("the first one")
@@ -82,12 +82,12 @@ def test_only_the_right_person_can_say_no(said, outcome):
 
 def test_an_unclear_favourite_is_checked():
     _, call = second_call()
-    for said in ["yes", "yes"]:
+    for said in ["yes", "yes", "no"]:
         call.reply(said)
     assert call.reply("in water only") == "Did you say the water motor?"  # it was "inverter only"
     assert "The inverter, okay" in call.reply("no, inverter")
     _, call = second_call()
-    for said in ["yes", "yes", "in water only"]:
+    for said in ["yes", "yes", "no", "in water only"]:
         call.reply(said)
     assert "The water motor, okay" in call.reply("yes")
 
@@ -110,3 +110,106 @@ def test_people_are_told_it_is_not_a_scam():
     _, call = second_call()
     assert "calling for Sunita" in call.greeting
     assert "never ask for money, codes or bank details" in call.reply("how did you get my number")
+
+
+# ---------------------------------------------------------------- "I can't take that"
+
+@pytest.mark.parametrize("stage,said,things,how", [
+    ("cannot", "the fridge", ["fridge"], ""), ("cannot", "sofa won't fit in my room", ["sofa"], ""),
+    ("cannot", "I can take everything except the fridge", ["fridge"], ""), ("cannot", "I don't want anything", LIST, ""),
+    ("cannot", "turn off the cooler", ["cooler"], "maybe"),
+    ("question", "I can't carry a fridge in the train", ["fridge"], ""), ("question", "I already have a fridge", ["fridge"], "maybe"),
+    ("agree", "I have no place for the sofa", ["sofa"], ""), ("favourite", "sofa nahi chahiye", ["sofa"], "maybe"),
+])
+def test_refusing_a_thing(stage, said, things, how):
+    heard = hear(said, stage, LIST, PICK if stage == "question" else None)
+    assert (heard.kind, heard.things, heard.how) == ("refuse", things, how)
+
+
+@pytest.mark.parametrize("stage,said,kind", [
+    ("cannot", "no everything is fine", "no"), ("cannot", "I want the fridge", "no"),
+    ("favourite", "I can't live without the fridge", "pick"), ("favourite", "I don't want to lose the fridge", "pick"),
+    ("question", "I don't want the fridge, give me the cooler", "b"), ("question", "I can't decide", "unsure"),
+])
+def test_not_refusing_a_thing(stage, said, kind):
+    assert hear(said, stage, LIST, PICK if stage == "question" else None).kind == kind
+
+
+def finish(group, answers):
+    """Ring everyone until it's over. `answers` can override what a person says at a stage. Returns all the replies."""
+    heard, calls = [], 0
+    while people := group.next_calls():
+        name, calls = people[0].name, calls + 1
+        call = GroupCall(group, name, seed=1)
+        while not call.done:
+            said = {"favourite": (call.things or [""])[-1], "question": "the first one", "cannot": "no"}.get(call.stage, "yes")
+            special = answers.get((name, call.stage))
+            heard.append((name, call.reply(special(call) if special else said)))
+        group.finish(name, call)
+        assert calls < 15
+    return heard
+
+
+def test_finding_out_at_the_end():
+    """ "Wait, I can't take that." The split is fixed on the same call, and everyone hears the new one."""
+    group, _ = second_call()
+
+    def complain(call):
+        mine = sorted(call.split["Farhan"])
+        return "yes" if group.engine.cannot["Farhan"] else f"I can't take the {mine[0]}, I'm leaving tomorrow"
+    heard = finish(group, {("Farhan", "agree"): complain})
+    refused = group.engine.cannot["Farhan"]
+    assert refused and not refused & group.split["Farhan"]
+    assert all(person.told and person.agreed for person in group.people)
+    last = {name: [reply for who, reply in heard if who == name and "You get" in reply][-1] for name in ("Sunita", "Ramesh")}
+    for name, reply in last.items():
+        mine = reply.split("You get ")[1].split(".")[0]
+        assert all(thing in mine for thing in group.split[name])
+
+
+def test_what_nobody_can_take_is_left_out():
+    group, _ = second_call()
+    group.engine.refuse("Sunita", ["sofa"])
+    heard = finish(group, {(name, "cannot"): lambda call: "the sofa" for name in ("Ramesh", "Farhan")})
+    assert "Nobody can take the sofa, so I've left it out" in heard[-2][1] or any("Nobody can take the sofa" in r for _, r in heard)
+    assert "sofa" not in set().union(*group.split.values()) and "Nobody can take the sofa" in group.report()
+
+
+def test_someone_who_wants_nothing():
+    group, call = second_call()
+    for said in ["yes", "yes"]:
+        call.reply(said)
+    assert "don't want anything from the list at all?" in call.reply("I don't want anything")
+    call.reply("yes")
+    group.finish("Ramesh", call)
+    heard = finish(group, {})
+    assert not group.split["Ramesh"] and any("You get nothing, as you asked" in reply for _, reply in heard)
+
+
+def test_changing_your_mind():
+    _, call = second_call()
+    for said in ["yes", "yes", "the sofa"]:
+        reply = call.reply(said)
+    assert "make sure you don't get the sofa" in reply and call.engine.cannot["Ramesh"] == {"sofa"}
+    call.reply("go back")
+    assert not call.engine.cannot["Ramesh"]
+    call.reply("I can't take the cooler")
+    call.reply("actually I can take the cooler")
+    assert not call.engine.cannot["Ramesh"]
+
+
+def test_evening_out_one_huge_thing_with_money():
+    group = Group([Person("Sunita"), Person("Ramesh"), Person("Farhan")])
+    worth = {"land": 20, "sofa": 3, "cycle": 2, "radio": 1.5, "fridge": 2.5}
+
+    def pick(call):
+        q = call.question
+        return "the first one" if sum(map(worth.get, q.a)) >= sum(map(worth.get, q.b)) else "the second one"
+    answers = {(p.name, "question"): pick for p in group.people} | {(p.name, "favourite"): lambda call: "the land" for p in group.people}
+    answers["Sunita", "things"] = lambda call: ", ".join(worth)
+    for name in ("Ramesh", "Farhan"):
+        answers[name, "agree"] = lambda call: "yes" if "land" in call.split[call.me] else "only if I get some money for it"
+    heard = finish(group, answers)
+    assert any("the land seems to matter a lot to you" in reply for _, reply in heard)
+    assert any("evening out the land with some money" in reply for _, reply in heard)
+    assert "wants to even out the land with some money" in group.report()

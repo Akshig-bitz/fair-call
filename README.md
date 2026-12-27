@@ -14,6 +14,11 @@ There are two ways to use it:
   questions, then calls everyone back with one split. Nobody hears what anyone
   else said.
 
+If someone can't take a thing ("I'm going by train"), they never get it, and it
+doesn't count when they compare shares. Things nobody can take are left out.
+When one thing outweighs everything else, like land, it says so and suggests
+evening it out with money, because even a fair split can feel short then.
+
 ## How it works
 
 ```
