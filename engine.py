@@ -10,6 +10,10 @@ Nobody is ever asked for a number. Every answer is just
 
 "Fair" here means EFX: you would not swap your share for anyone else's
 once any single thing is taken out of theirs.
+
+Some things can't go to some people: "I can't take the fridge, I'm going by
+train." They never get it, and it doesn't count when they look at someone
+else's share, because they couldn't use it there either.
 """
 from copy import copy, deepcopy
 from dataclasses import dataclass
@@ -132,6 +136,7 @@ class FairSplit:
         self.facts = {p: [] for p in self.people}
         self.skipped = {p: set() for p in self.people}
         self.history = {p: [] for p in self.people}  # lets a person take back an answer
+        self.cannot = {p: set() for p in self.people}  # what each person can't take, or doesn't want
         self.rng = np.random.default_rng(seed)
         self._guesses, self._feels = {}, {}  # worked out once, until that person says more
 
@@ -140,8 +145,8 @@ class FairSplit:
         self._has = np.array([[mask >> k & 1 for k in range(m)] for mask in range(1 << m)], bool)
         owners = np.array(list(product(range(len(self.people)), repeat=m)))
         powers = 1 << np.arange(m)
-        self._splits = np.stack([((owners == p) * powers).sum(1)
-                                 for p in range(len(self.people))], 1)
+        self._all_splits = self._splits = np.stack([((owners == p) * powers).sum(1)
+                                                    for p in range(len(self.people))], 1)
 
     # ---- recording answers
 
@@ -174,6 +179,34 @@ class FairSplit:
         self._forget(person)
         return True
 
+    # ---- things that can't go to someone
+
+    def refuse(self, person, items):
+        """Never give these to this person."""
+        self.cannot[person] |= set(items) & set(self.items)
+        self._restrict()
+
+    def allow(self, person, items):
+        self.cannot[person] -= set(items)
+        self._restrict()
+
+    @property
+    def leftover(self):
+        """Things nobody can take. They stay out of the split."""
+        return frozenset.intersection(*(frozenset(self.cannot[p]) for p in self.people))
+
+    def _restrict(self):
+        left = self._mask(self.leftover)
+        ok = (self._all_splits[:, 0] & left) == left  # park what nobody can take in one place, then drop it
+        for k, p in enumerate(self.people):
+            ok &= (self._all_splits[:, k] & self._mask(self.cannot[p]) & ~left) == 0
+        self._splits = self._all_splits[ok] & ~left
+        self._feels.clear()
+
+    def _usable(self, split, person, other):
+        """The part of someone else's share that this person could use."""
+        return frozenset(split[other]) - self.cannot[person]
+
     def _forget(self, person):
         self._guesses.pop(person, None)
         self._feels.pop(person, None)
@@ -186,6 +219,7 @@ class FairSplit:
         twin.facts = {p: list(f) for p, f in self.facts.items()}
         twin.skipped = {p: set(s) for p, s in self.skipped.items()}
         twin.history = {p: list(h) for p, h in self.history.items()}
+        twin.cannot = {p: set(c) for p, c in self.cannot.items()}
         twin._guesses, twin._feels = dict(self._guesses), dict(self._feels)
         twin.rng = deepcopy(self.rng)  # so the same answers lead to the same questions
         return twin
@@ -212,6 +246,8 @@ class FairSplit:
         for p in self.people:
             new.facts[p], new.skipped[p] = carry(self.facts[p], self.skipped[p])
             new.history[p] = [carry(*before) for before in self.history[p]]
+            new.cannot[p] = set(side(self.cannot[p]) & keep)
+        new._restrict()
         return new
 
     # ---- what each person might feel, given their answers so far
@@ -247,13 +283,14 @@ class FairSplit:
             totals, minus_one = self._possible_values(person)
             mine, whole, less = (np.ascontiguousarray(v.T) for v in (totals, totals - 1e-9, minus_one - 1e-9))
             others = [j for j in range(len(self.people)) if j != i]
+            usable = ~self._mask(self.cannot[person])
             fair = np.empty((len(self._splits), len(totals)), bool)
             no_envy = np.empty(len(self._splits))
             for k in range(0, len(self._splits), 256):  # small blocks: five times faster than all at once
                 block = self._splits[k:k + 256]
                 have = mine[block[:, i]]
-                fair[k:k + 256] = np.all([have >= less[block[:, j]] for j in others], axis=0)
-                no_envy[k:k + 256] = np.all([have >= whole[block[:, j]] for j in others], axis=0).mean(1)
+                fair[k:k + 256] = np.all([have >= less[block[:, j] & usable] for j in others], axis=0)
+                no_envy[k:k + 256] = np.all([have >= whole[block[:, j] & usable] for j in others], axis=0).mean(1)
             loved = mine.mean(1)[self._splits[:, i]] ** (1 / len(self.people)) * (0.5 + 0.5 * no_envy)
             self._feels[person] = (fair, fair.mean(1), loved)
         return self._feels[person]
@@ -292,8 +329,9 @@ class FairSplit:
             for q in self.people:
                 if p == q:
                     continue
-                for gone in sorted(split[q]):
-                    rest = split[q] - {gone}
+                theirs = self._usable(split, p, q)
+                for gone in sorted(theirs):
+                    rest = theirs - {gone}
                     if find_proof(self.items, self.facts[p], split[p], rest) is None:
                         gaps.append(Question(p, frozenset(split[p]), frozenset(rest)))
         return gaps
@@ -363,9 +401,9 @@ class FairSplit:
             mine = split[gap_person]
             totals, _ = self._possible_values(gap_person)
             for other in self.people:
-                theirs = split[other]
                 if other == gap_person or not mine:
                     continue
+                theirs = self._usable(split, gap_person, other)
                 gaps = [g for g in sorted(theirs)
                         if find_proof(self.items, self.facts[gap_person], mine, theirs - {g}) is None]
                 for rest, settles in [(theirs, len(gaps))] + [(theirs - {g}, 1) for g in gaps]:
@@ -400,6 +438,7 @@ class FairSplit:
             surprise = -(part * np.log2(part) + (1 - part) * np.log2(1 - part))
             gain = (after - now) / max(now, 1e-9) + 0.03 * surprise - effort
             gain[(part < 0.02) | (part > 0.98)] = -1
+            gain[(masks[:, 0] | masks[:, 1]) & self._mask(self.cannot[p]) > 0] = -1  # pointless to ask about these
             for k in np.argsort(-gain)[:40]:
                 if gain[k] <= best_gain:
                     break
@@ -418,17 +457,35 @@ class FairSplit:
         for other in self.people:
             if other == person:
                 continue
-            proof = find_proof(self.items, self.facts[person], split[person], split[other])
+            theirs = self._usable(split, person, other)
+            if not theirs:
+                out.append({"other": other, "kind": "nothing to envy", "facts": []})
+                continue
+            proof = find_proof(self.items, self.facts[person], split[person], theirs)
             if proof is not None:
                 out.append({"other": other, "kind": "prefers own", "facts": [f for _, f in proof]})
                 continue
             used = []
-            for gone in sorted(split[other]):
-                part = find_proof(self.items, self.facts[person], split[person],
-                                  split[other] - {gone})
+            for gone in sorted(theirs):
+                part = find_proof(self.items, self.facts[person], split[person], theirs - {gone})
                 if part is None:
                     raise ValueError("This split has not been proven fair.")
                 used += [f for _, f in part if f not in used]
-            kind = "single item" if len(split[other]) == 1 else "within one item"
+            kind = "single item" if len(theirs) == 1 else "within one item"
             out.append({"other": other, "kind": kind, "facts": used})
         return out
+
+    def uneven(self, split, person):
+        """One thing in someone else's share that's probably worth more to this person than all they get, or None.
+
+        With one huge thing, like land, even the fairest split leaves people
+        feeling short. EFX allows that, so we say it instead of hiding it.
+        """
+        if not split[person]:
+            return None  # they didn't want anything
+        totals, _ = self._possible_values(person)
+        mine = totals[:, self._mask(split[person])]
+        sure = {i: float((totals[:, self._bit[i]] >= mine).mean())
+                for other in self.people if other != person for i in self._usable(split, person, other)}
+        most = max(sure, key=sure.get, default=None)
+        return most if most and sure[most] >= 0.5 else None

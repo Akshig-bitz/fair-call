@@ -103,3 +103,55 @@ def test_which_item():
     things = ["ring", "piano", "recipe book"]
     assert which_item("Grandma's recipe book", things) == "recipe book"
     assert which_item("the ring or the piano", things) is None
+
+
+# ---------------------------------------------------------------- things someone can't take
+
+@pytest.mark.parametrize("seed", range(12))
+def test_things_people_cannot_take(seed):
+    """Nobody ever gets, or is asked about, a thing they can't take. And the split is still fair."""
+    rng = np.random.default_rng(seed)
+    people, items = ["Asha", "Riya", "Kabir"], [f"item{k}" for k in range(4 + seed % 4)]
+    truth = {p: dict(zip(items, rng.exponential(size=len(items)))) for p in people}
+    engine = FairSplit(people, items, seed=seed)
+    cannot = {p: {i for i in items if rng.random() < 0.3} for p in people}
+    for p in people:
+        engine.refuse(p, cannot[p])
+        engine.favourite(p, max(items, key=truth[p].get))
+    split = None
+    for _ in range(60):
+        split, q = engine.step()
+        if split:
+            break
+        assert not (q.a | q.b) & cannot[q.person]
+        a, b = (sum(truth[q.person][i] for i in side) for side in (q.a, q.b))
+        engine.prefers(q.person, *((q.a, q.b) if a >= b else (q.b, q.a)))
+    assert split and set().union(*split.values()) == set(items) - set.intersection(*cannot.values())
+    for p in people:
+        assert not split[p] & cannot[p]
+        for other in people:
+            usable = split[other] - cannot[p]
+            for gone in usable if other != p else ():
+                assert sum(truth[p][i] for i in split[p]) >= sum(truth[p][i] for i in usable - {gone}) - 1e-9
+
+
+def test_changing_your_mind_about_what_you_can_take():
+    engine = FairSplit(["Asha", "Riya"], ["fridge", "sofa", "rug"])
+    everything = len(engine._splits)
+    engine.refuse("Asha", ["fridge"])
+    assert len(engine._splits) == everything // 2 and engine.with_items(["fridge", "sofa", "bed"]).cannot["Asha"] == {"fridge"}
+    engine.refuse("Riya", ["fridge"])
+    assert engine.leftover == {"fridge"}
+    engine.allow("Asha", ["fridge"])
+    engine.allow("Riya", ["fridge"])
+    assert len(engine._splits) == everything
+
+
+def test_one_huge_thing_is_noticed():
+    engine = FairSplit(["Asha", "Riya"], ["land", "sofa", "rug", "lamp"], seed=1)
+    engine.favourite("Asha", "land")
+    engine.prefers("Asha", {"land"}, {"sofa", "rug"})
+    engine.prefers("Asha", {"land"}, {"sofa", "lamp"})
+    engine.favourite("Riya", "land")
+    split = {"Riya": frozenset({"land"}), "Asha": frozenset({"sofa", "rug", "lamp"})}
+    assert engine.uneven(split, "Asha") == "land" and engine.uneven(split, "Riya") is None
