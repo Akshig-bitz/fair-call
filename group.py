@@ -40,8 +40,9 @@ class Person:
     extra: int = 0          # calls with extra questions
 
     def wish(self):
-        about = listing(self.wants) if self.wants else "it"
-        return f"even out {about} with some money" if self.money else f"talk about {about}"
+        if self.money:
+            return f"even out {listing(self.wants)} with some money" if self.wants else "even things out with some money"
+        return f"talk about {listing(self.wants) if self.wants else 'it'}"
 
 
 def read_people(my_name, my_number, others):

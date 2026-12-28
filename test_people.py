@@ -213,3 +213,4 @@ def test_evening_out_one_huge_thing_with_money():
     assert any("the land seems to matter a lot to you" in reply for _, reply in heard)
     assert any("evening out the land with some money" in reply for _, reply in heard)
     assert "wants to even out the land with some money" in group.report()
+    assert Person("Asha", money=True).wish() == "even things out with some money"
