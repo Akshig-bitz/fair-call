@@ -17,7 +17,7 @@ from copy import deepcopy
 import numpy as np
 
 from engine import FairSplit
-from listen import Heard, alike, hear, known, mentioned
+from listen import Heard, alike, closer, hear, known, mentioned
 from words import MONEY
 
 YOU = "You"
@@ -139,6 +139,8 @@ class Conversation:
         heard = hear(said, self.stage, self.things, self.question, self.previous, self.waiting, self.added)
         if self.ai and (heard is None or not heard.sure):
             heard = self.ai.hear(said, self.stage, self.things, self.question, self.waiting, self.current()) or heard
+            if heard and heard.kind in ("a", "b") and closer(said, self.question, 0.5, 0.15) not in (None, heard.kind):
+                return Heard("unclear")  # it guessed one option, but the word sounds more like the other
         return heard or Heard("unclear")
 
     def _respond(self, heard, cut_off):

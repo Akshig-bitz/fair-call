@@ -160,13 +160,18 @@ def clearly(text, item):
     return main in spoken or any(main in group and group & spoken for group in SAME_THING)
 
 
+def _bare(text):
+    """The words of a short answer, without "it's" or "that's" in front."""
+    return re.findall(r"[a-z0-9'-]+", re.sub(r"^\W*(?:(?:i said|it'?s|that'?s|the|an?)\b\W*)+", "", clean(text)))
+
+
 def garbled(text, items):
     """The one item a very short answer was probably meant to be, when nothing on the list was heard. Otherwise None.
 
     Phone lines swallow soft sounds, so "fridge" arrives as "bridge", "ridge" or "for each".
     Only for answers to a question about these items, and always said back to the caller.
     """
-    spoken = list(dict.fromkeys(re.findall(r"[a-z0-9'-]+", clean(text))))
+    spoken = list(dict.fromkeys(_bare(text)))
     words = strip(spoken)
     if any(is_thing(w) for w in spoken):
         return None
@@ -182,6 +187,16 @@ def garbled(text, items):
                 found.append(item)
                 break
     return found[0] if len(found) == 1 else None
+
+
+def closer(text, question, at_least=0.7, by=0.2):
+    """'a' or 'b' if a one-word answer sounds much more like that option: "plum" is the lamp, not the kettle."""
+    words = list(set(_bare(text)))
+    if len(words) != 1 or words[0] in TALK or is_thing(words[0]):
+        return None
+    a, b = (max(alike(words[0], name) for item in side for name in (item, item.split()[-1]))
+            for side in (question.a, question.b))
+    return ("a" if a > b else "b") if max(a, b) >= at_least and abs(a - b) >= by else None
 
 
 def on_list(words, things):
@@ -535,7 +550,7 @@ def understand(text, question, things=()):
     if len(ends) > 1 and len(mentioned(ends[-1], sides)) == 1 and mentioned(" ".join(ends[:-1]), sides):
         text = ends[-1]  # also "I have my own fridge, so the cooler"
     text = re.sub(r"^\W*(?:no,? )?not (?:the |a )?([^,]+), ([^,]+)$", r"\2 not \1", text)
-    if re.search(NOT_A_CHOICE, text) or (re.fullmatch(r"no (?!no |the )[a-z ]+[.!]?", text) and mentioned(text, sides)):
+    if re.search(NOT_A_CHOICE, text) or re.search(LOST_VERB, text) or (re.fullmatch(r"no (?!no |the )[a-z ]+[.!]?", text) and mentioned(text, sides)):
         return None  # "no cooler" could be "no, the cooler" or "not the cooler", so ask
     # "The dining table" is not an answer to "the lamp, or the desk?", however alike they are.
     if any(t not in sides for t in mentioned(text, things)):
@@ -603,7 +618,9 @@ CANT_TAKE = (r"\b(?:can'?t|cannot|can not|couldn'?t|won'?t be able to|unable to|
              r"bring|transport|shift|manage|store|accommodate|ride|drive|operate)\b(?! without)|\b(?:won'?t|will not|doesn'?t|does not) fit\b|"
              r"\bno (?:space|room|place|use) (?:for|of)\b|\bof no use\b|\bnever use\b|\bdon'?t (?:know how to )?(?:use|ride|drive)\b")
 # These could be about wanting it less, so we check first.
-MAY_NOT_WANT = (r"\b(?:don'?t|do not) (?:want|need)(?! to\b)|\balready (?:have|got|own)\b|\bhave my own\b|\bnot for me\b|\buseless\b|"
+LOST_VERB = r"\b(?:can'?t|cannot|can not) (?=(?:the|a|an|my|that|this)\b)"  # "I can't the sofa": the line lost a word
+MAY_NOT_WANT = (LOST_VERB + "|"
+                r"\b(?:don'?t|do not) (?:want|need)(?! to\b)|\balready (?:have|got|own)\b|\bhave my own\b|\bnot for me\b|\buseless\b|"
                 r"\bwhat will i do with\b|\btoo (?:big|heavy|bulky|old)\b|\b(?:don'?t|do not) give (?:me|it to me)\b")
 WHERE_IT_ENDS = r"\b(?:but|so|because|since|then|only|just|i'?d|i want|i would|i'?ll|i will|give me)\b|[.;!?]"
 
@@ -903,9 +920,8 @@ def _answering(text, things, question, previous):
     if re.search(LIST_IS_FINE, text):
         return Heard("list_ok")
     item = garbled(text, things or sorted(question.a | question.b))
-    if item in question.a | question.b:
-        return Heard("a" if item in question.a else "b", close=True)
-    return None
+    side = ("a" if item in question.a else "b") if item in question.a | question.b else closer(text, question)
+    return Heard(side, close=True) if side else None
 
 
 def _wrapping(text, things, question, previous):

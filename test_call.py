@@ -9,7 +9,7 @@ import pytest
 
 from conversation import FEWEST, FLATMATES, MOST, YOU, Conversation
 from engine import Question
-from listen import edits_in, hear, names_in, understand
+from listen import Heard, edits_in, hear, names_in, understand
 from simulate import truly_fair, worth
 from words import MONEY, TALK, VAGUE
 
@@ -455,7 +455,7 @@ GARBLED = ["fridge", "sofa", "cycle", "lamp", "desk", "mixer"]
 
 @pytest.mark.parametrize("said, meant", [
     ("bridge", "fridge"), ("the bridge.", "fridge"), ("ridge", "fridge"), ("breach", "fridge"), ("for each", "fridge"),
-    ("so far", "sofa"), ("camp", "lamp"), ("stamp", "lamp"), ("mask", "desk"), ("fixer", "mixer"), ("psycho", "cycle")])
+    ("so far", "sofa"), ("That's so far.", "sofa"), ("camp", "lamp"), ("stamp", "lamp"), ("mask", "desk"), ("fixer", "mixer"), ("psycho", "cycle")])
 def test_short_answers_the_phone_line_spoiled(said, meant):
     """A real caller had to say "fridge" again and again."""
     other = next(t for t in GARBLED if t != meant)
@@ -464,6 +464,27 @@ def test_short_answers_the_phone_line_spoiled(said, meant):
     assert (first.kind, second.kind) == ("a", "b") and first.close  # so it's said back to them
     pick = hear(said, "favourite", GARBLED)
     assert pick.things == [meant] and pick.close
+
+
+@pytest.mark.parametrize("said, meant, other", [
+    ("Plum.", "lamp", "kettle"), ("lap", "lamp", "sofa"), ("suffer", "sofa", "lamp"), ("cutlet", "kettle", "sofa"),
+    ("stable", "table", "fan"), ("color", "cooler", "bed"), ("gutter", "guitar", "lamp"), ("bread", "bed", "sofa")])
+def test_the_option_that_sounds_closer(said, meant, other):
+    things = [meant, other, "bookshelf"]
+    first, second = (hear(said, "question", things, Question(YOU, F({one}), F({two})))
+                     for one, two in ((meant, other), (other, meant)))
+    assert (first.kind, second.kind) == ("a", "b") and first.close
+
+
+def test_the_ai_cannot_overrule_the_sound():
+    class Guesser:
+        def hear(self, *_):
+            return Heard("b", by_ai=True)
+    call = Conversation(Guesser())
+    call.stage, call.things = "question", ["lamp", "kettle", "sofa"]
+    call.question = Question(YOU, F({"lamp"}), F({"kettle"}))
+    assert call._understand("blank").kind == "unclear"           # sounds more like the lamp, so ask again
+    assert call._understand("the thing for tea").kind == "b"     # a description is what the AI is for
 
 
 @pytest.mark.parametrize("said", ["theek", "not sure", "one sec", "which", "hmm", "no idea", "the other", "come again",

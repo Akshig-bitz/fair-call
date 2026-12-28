@@ -132,7 +132,7 @@ PADDING = set("""
 
 # Ordinary talk. A run of words with one of these in it is a sentence, not the name of a thing.
 TALK = PADDING | set("""
-    theek thik
+    theek thik arey bhai bhaiya yaar suno english hindi signal network theirs tough
     able after ago ahead almost alone already alright always anybody anyone anything anyway aren't around ask asked
     away back because before being believe best better between big broken but call called calling came can't cannot
     carry change changed changes changing choose come coming complete confused continue cool correct couldn't course
