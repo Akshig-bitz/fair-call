@@ -160,6 +160,30 @@ def clearly(text, item):
     return main in spoken or any(main in group and group & spoken for group in SAME_THING)
 
 
+def garbled(text, items):
+    """The one item a very short answer was probably meant to be, when nothing on the list was heard. Otherwise None.
+
+    Phone lines swallow soft sounds, so "fridge" arrives as "bridge", "ridge" or "for each".
+    Only for answers to a question about these items, and always said back to the caller.
+    """
+    spoken = list(dict.fromkeys(re.findall(r"[a-z0-9'-]+", clean(text))))
+    words = strip(spoken)
+    if any(is_thing(w) for w in spoken):
+        return None
+    word = words[0] if len(words) == 1 and words[0] not in TALK else ""
+    pair = sound("".join(spoken)) if len(spoken) == 2 else ""
+    found = []
+    for item in items:
+        for name in {item, item.split()[-1]}:
+            whole = sound(name)
+            starts_differently = len(whole) > 3 and re.fullmatch(rf"[^a]{{0,2}}{whole[1:]}", sound(word))
+            two_halves = len(whole) > 3 and pair[:1] == whole[:1] and SequenceMatcher(None, pair, whole).ratio() >= 0.85
+            if word and (MISHEARD.get(word) == name or starts_differently) or two_halves:
+                found.append(item)
+                break
+    return found[0] if len(found) == 1 else None
+
+
 def on_list(words, things):
     """The one listed thing these words mean, even if slightly misheard. Otherwise None."""
     name = " ".join(strip(re.findall(r"[a-z0-9'-]+", clean(words))))
@@ -843,7 +867,10 @@ def _choosing(text, things, question, previous):
     if both:  # "the fridge and the cooler"
         two = len(both) == 2 and not re.search(r"\b(not|don'?t|except|but)\b", text) and not re.search(SOMEONE_ELSE, text)
         return Heard("which", things=both) if two else None
-    return Heard("yes") if re.search(YES, text) else Heard("no") if re.search(NO, text) else None
+    if re.search(YES, text) or re.search(NO, text):
+        return Heard("yes" if re.search(YES, text) else "no")
+    item = garbled(text, things)
+    return Heard("pick", things=[item], close=True) if item else None
 
 
 def _answering(text, things, question, previous):
@@ -873,7 +900,12 @@ def _answering(text, things, question, previous):
         named = mentioned(text, question.a | question.b) if kind in ("a", "b") else []
         return Heard(kind, sure=len(text.split()) <= 6 or kind not in ("a", "b"),
                      close=bool(named) and not any(clearly(text, t) for t in named))
-    return Heard("list_ok") if re.search(LIST_IS_FINE, text) else None
+    if re.search(LIST_IS_FINE, text):
+        return Heard("list_ok")
+    item = garbled(text, things or sorted(question.a | question.b))
+    if item in question.a | question.b:
+        return Heard("a" if item in question.a else "b", close=True)
+    return None
 
 
 def _wrapping(text, things, question, previous):

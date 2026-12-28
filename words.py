@@ -64,7 +64,8 @@ SAME_THING = [
 # What the phone line often turns a thing into. None of these could be a shared thing themselves.
 MISHEARD = {
     "fun": "fan", "farm": "fan", "fund": "fan", "lam": "lamp", "lamb": "lamp", "lump": "lamp",
-    "limp": "lamp", "french": "fridge", "bridge": "fridge", "frig": "fridge", "dusk": "desk", "disk": "desk",
+    "limp": "lamp", "french": "fridge", "bridge": "fridge", "bridges": "fridge", "ridge": "fridge", "fidge": "fridge",
+    "fringe": "fridge", "frig": "fridge", "dusk": "desk", "disk": "desk",
     "disc": "desk", "bad": "bed", "rag": "rug", "rock": "rug", "cattle": "kettle", "settle": "kettle",
     "psycho": "cycle", "recycle": "cycle", "sickle": "cycle", "cheer": "chair", "sofar": "sofa", "sova": "sofa",
     "address": "dress", "bomb": "balm", "matress": "mattress", "wordrobe": "wardrobe",
@@ -131,6 +132,7 @@ PADDING = set("""
 
 # Ordinary talk. A run of words with one of these in it is a sentence, not the name of a thing.
 TALK = PADDING | set("""
+    theek thik
     able after ago ahead almost alone already alright always anybody anyone anything anyway aren't around ask asked
     away back because before being believe best better between big broken but call called calling came can't cannot
     carry change changed changes changing choose come coming complete confused continue cool correct couldn't course

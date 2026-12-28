@@ -447,4 +447,30 @@ def test_messy_callers(seed):
 
 def test_rules_say_when_they_are_not_sure():
     assert hear("purple monkey", "question", LIST, Question(YOU, F({"fridge"}), F({"cycle"}))) is None
+
+
+GARBLED = ["fridge", "sofa", "cycle", "lamp", "desk", "mixer"]
+
+
+@pytest.mark.parametrize("said, meant", [
+    ("bridge", "fridge"), ("the bridge.", "fridge"), ("ridge", "fridge"), ("breach", "fridge"), ("for each", "fridge"),
+    ("so far", "sofa"), ("camp", "lamp"), ("stamp", "lamp"), ("mask", "desk"), ("fixer", "mixer"), ("psycho", "cycle")])
+def test_short_answers_the_phone_line_spoiled(said, meant):
+    """A real caller had to say "fridge" again and again."""
+    other = next(t for t in GARBLED if t != meant)
+    first, second = (hear(said, "question", GARBLED, Question(YOU, F({one}), F({two})))
+                     for one, two in ((meant, other), (other, meant)))
+    assert (first.kind, second.kind) == ("a", "b") and first.close  # so it's said back to them
+    pick = hear(said, "favourite", GARBLED)
+    assert pick.things == [meant] and pick.close
+
+
+@pytest.mark.parametrize("said", ["theek", "not sure", "one sec", "which", "hmm", "no idea", "the other", "come again",
+                                  "a watch", "good question", "my mom", "say again", "too hard", "the bridge is far from here"])
+def test_other_short_replies_are_not_an_item(said):
+    for item in GARBLED[1:]:
+        heard = hear(said, "question", GARBLED, Question(YOU, F({"fridge"}), F({item})))
+        assert not (heard and heard.close)
+    heard = hear(said, "favourite", GARBLED)
+    assert not (heard and heard.things)
     assert not hear("a bad chair and a lamp", "things").sure
