@@ -6,7 +6,7 @@
 
 For a group (see group.py), group_call.py asks /start, and we ring everyone ourselves.
 
-Run:  python3 server.py
+Run:  python3 server.py      (or host it, see README.md)
 """
 import asyncio
 import os
@@ -14,6 +14,7 @@ import re
 import secrets
 import time
 import traceback
+from collections import Counter
 from datetime import date
 
 import uvicorn
@@ -30,9 +31,11 @@ from group import Group, GroupCall, read_people
 from words import EXPECT
 
 load_dotenv()
-HOST = os.getenv("PUBLIC_HOST", "").removeprefix("https://").strip("/")
-AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "")
+# Our address. When we're hosted on Railway, it tells us. On a laptop it's in .env.
+HOST = (os.getenv("RAILWAY_PUBLIC_DOMAIN") or os.getenv("PUBLIC_HOST", "")).removeprefix("https://").strip("/")
+AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
 CALLS_PER_DAY = int(os.getenv("CALLS_PER_DAY", "40"))   # protects your balance
+CALLS_EACH = int(os.getenv("CALLS_EACH", "8"))          # from one number in a day, so nobody can use up the line
 MOST_SECONDS = int(os.getenv("MOST_SECONDS", "450"))    # longest call: seven and a half minutes
 VOICE = os.getenv("VOICE", "UgBBYS2sOqTuMpoF3BR0-v4")    # the "-v4" part is the more natural model
 SHOW_WORDS = os.getenv("SHOW_WORDS") == "1"             # print what was heard, for testing only
@@ -62,7 +65,7 @@ LONGEST_CALL = 600  # after this we stop waiting to hear that a call is over
 ACCENTS = {"+91": "en-IN", "+44": "en-GB", "+61": "en-AU", "+64": "en-NZ"}
 
 passes = {}  # one-time passes, so only calls we answered can open the live line
-today = {"date": None, "calls": 0}
+today = {"date": None, "calls": 0, "callers": Counter()}
 rings = {}   # the group calls that are ringing or talking now
 running = {"group": None}  # the group we're ringing now. One at a time
 
@@ -105,9 +108,15 @@ def left_to_say(text, spoken):
 
 # ---------------------------------------------------------------- answering a call
 
+def missing():
+    """The settings we can't work without. Only their names, never what's in them."""
+    return ([] if HOST else ["PUBLIC_HOST"]) + [
+        name for name in ("TWILIO_AUTH_TOKEN", "TWILIO_ACCOUNT_SID", "TWILIO_NUMBER") if not os.getenv(name, "").strip()]
+
+
 @app.get("/")
 def health():
-    return {"fair_call": "running"}
+    return {"fair_call": "not ready", "missing": missing()} if missing() else {"fair_call": "running"}
 
 
 async def signed(request):
@@ -123,10 +132,12 @@ async def voice(request: Request):
     if not await signed(request):
         return Response("Not from Twilio", status_code=403)
 
-    answer = VoiceResponse()
+    answer, form = VoiceResponse(), await request.form()
     if today["date"] != date.today():
-        today.update(date=date.today(), calls=0)
-    if today["calls"] >= CALLS_PER_DAY:
+        today.update(date=date.today(), calls=0, callers=Counter())
+    if not str(form.get("Direction")).startswith("outbound"):  # they rang us
+        today["callers"][form.get("From")] += 1
+    if today["calls"] >= CALLS_PER_DAY or today["callers"][form.get("From")] > CALLS_EACH:
         answer.say("Fair Call has had a busy day. Please try again tomorrow.")
         return Response(str(answer), media_type="application/xml")
     today["calls"] += 1
@@ -192,14 +203,14 @@ class Ring:
 
 @app.post("/start")
 async def start(request: Request):
-    """group_call.py asks us to ring the group in .env. Nobody else can, and no other numbers are ever rung."""
+    """group_call.py asks us to ring the group in your .env. Nobody without your Twilio token can."""
     if not await signed(request):
         return Response("Not allowed", status_code=403)
     if running["group"] and not running["group"].done():
-        return {"problem": "A group is already being called. Wait for it to finish, or restart server.py."}
-    load_dotenv(override=True)  # so changes to the names or numbers count at once
+        return {"problem": "A group is already being called. Wait for it to finish, or restart the server."}
+    form = await request.form()
     try:
-        people = read_people(os.getenv("MY_NAME", ""), os.getenv("MY_PHONE", ""), os.getenv("GROUP", ""))
+        people = read_people(form.get("name", ""), form.get("number", ""), form.get("group", ""))
     except ValueError as error:
         return {"problem": str(error)}
     running["group"] = asyncio.create_task(ring_group(Group(people)))
@@ -431,6 +442,6 @@ class Line:
 
 
 if __name__ == "__main__":
-    if not HOST or not AUTH_TOKEN:
-        raise SystemExit("Fill in PUBLIC_HOST and TWILIO_AUTH_TOKEN in your .env file first.")
+    if missing():
+        print("Still to fill in, in .env or on your host:", ", ".join(missing()))
     uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "8000")))

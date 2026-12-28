@@ -5,7 +5,8 @@ Add these two lines to .env, and ask everyone first if they're happy to be calle
   MY_NAME=Asha
   GROUP=Riya:+919800000000, Kabir:+919900000000
 
-Start server.py and ngrok, then run:  python3 group_call.py
+Then run:  python3 group_call.py
+The server at PUBLIC_HOST does the ringing. It only gets these names and numbers for this one group.
 """
 import os
 
@@ -23,15 +24,16 @@ def main():
     if missing:
         raise SystemExit("Fill these in .env first: " + ", ".join(missing))
     url = f"https://{settings['PUBLIC_HOST'].removeprefix('https://').strip('/')}/start"
-    signature = RequestValidator(settings["TWILIO_AUTH_TOKEN"]).compute_signature(url, {})
+    form = {"name": settings["MY_NAME"], "number": settings["MY_PHONE"], "group": settings["GROUP"]}
+    signature = RequestValidator(settings["TWILIO_AUTH_TOKEN"]).compute_signature(url, form)
     try:
-        answer = httpx.post(url, headers={"X-Twilio-Signature": signature}, timeout=15).json()
+        answer = httpx.post(url, data=form, headers={"X-Twilio-Signature": signature}, timeout=15).json()
     except (httpx.HTTPError, ValueError):
-        raise SystemExit("I can't reach your server. Are server.py and ngrok both running? "
-                         "If you changed the token or host in .env, restart server.py.")
+        raise SystemExit("The server at PUBLIC_HOST didn't accept that. Is it running, and does it have the same "
+                         "TWILIO_AUTH_TOKEN as your .env?")
     if "problem" in answer:
         raise SystemExit(answer["problem"])
-    print("Calling", ", ".join(answer["calling"]) + ". Your phone rings first. The server window shows how it goes.")
+    print("Calling", ", ".join(answer["calling"]) + ". Your phone rings first. The server's log shows how it goes.")
 
 
 if __name__ == "__main__":
