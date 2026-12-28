@@ -447,6 +447,7 @@ def test_messy_callers(seed):
 
 def test_rules_say_when_they_are_not_sure():
     assert hear("purple monkey", "question", LIST, Question(YOU, F({"fridge"}), F({"cycle"}))) is None
+    assert not hear("a bad chair and a lamp", "things").sure
 
 
 GARBLED = ["fridge", "sofa", "cycle", "lamp", "desk", "mixer"]
@@ -473,4 +474,3 @@ def test_other_short_replies_are_not_an_item(said):
         assert not (heard and heard.close)
     heard = hear(said, "favourite", GARBLED)
     assert not (heard and heard.things)
-    assert not hear("a bad chair and a lamp", "things").sure
