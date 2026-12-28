@@ -186,6 +186,19 @@ def test_someone_who_wants_nothing():
     assert not group.split["Ramesh"] and any("You get nothing, as you asked" in reply for _, reply in heard)
 
 
+def test_a_lost_word_is_not_a_yes():
+    """ "Haan, I can't the washing machine" once settled a split with that washing machine in it."""
+    things = ["washing machine", "iron", "fridge"]
+    ask = Question("You", F({"fridge"}), F({"iron"}))
+    for stage in ("cannot", "favourite", "question", "agree", "wrap"):
+        for said in ("haan I can't the fridge", "yes but I cannot the fridge", "I can't the fridge"):
+            heard = hear(said, stage, things, ask if stage == "question" else None)
+            assert (heard.kind, heard.things) == ("refuse", ["fridge"])
+            assert heard.how == ("" if stage == "cannot" else "maybe")  # so it checks first
+    assert hear("I can't lose the fridge", "favourite", things).kind == "pick"
+    assert hear("yes I can't wait", "agree", things).kind == "yes"
+
+
 def test_changing_your_mind():
     _, call = second_call()
     for said in ["yes", "yes", "the sofa"]:
