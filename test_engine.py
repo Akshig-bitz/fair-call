@@ -155,3 +155,44 @@ def test_one_huge_thing_is_noticed():
     engine.favourite("Riya", "land")
     split = {"Riya": frozenset({"land"}), "Asha": frozenset({"sofa", "rug", "lamp"})}
     assert engine.uneven(split, "Asha") == "land" and engine.uneven(split, "Riya") is None
+
+
+def test_never_asks_what_it_already_knows():
+    """It once asked "the cycle, or the lamp?" twice in a call. All its guesses were ties, so it looked unanswered."""
+    engine = FairSplit(["Asha", "Riya", "Kabir"], ["land", "sofa", "cycle", "lamp", "fridge"], seed=1)
+    engine.refuse("Asha", ["fridge"])
+    engine.favourite("Asha", "land")
+    for better, worse in [({"sofa"}, {"cycle"}), ({"sofa"}, {"lamp"}), ({"sofa"}, {"cycle", "lamp"}),
+                          ({"cycle"}, {"lamp"}), ({"land"}, {"sofa", "cycle"})]:
+        engine.prefers("Asha", better, worse)
+    totals, less = engine._possible_values("Asha")
+    ties = totals.copy()
+    cycle, lamp = engine._mask({"cycle"}), engine._mask({"lamp"})
+    ties[:, cycle] = ties[:, lamp]
+    ties[::2, cycle] = np.nextafter(ties[::2, lamp], -1)  # a hair lower
+    engine._guesses["Asha"] = (ties, less)
+    for _ in range(12):
+        split, q = engine.step(only="Asha")
+        if split or q is None:
+            break
+        assert {q.a, q.b} != {F({"cycle"}), F({"lamp"})}
+        engine._save("Asha")
+        engine.skipped["Asha"].add(frozenset([q.a, q.b]))
+
+
+@pytest.mark.parametrize("seed", [2, 16, 30, 41])
+def test_every_question_is_new(seed):
+    rng = np.random.default_rng(seed)
+    people, items = ["Asha", "Riya", "Kabir"], [f"item{k}" for k in range(7)]
+    truth = {p: dict(zip(items, rng.lognormal(0, 0.8, 7))) for p in people}
+    engine = FairSplit(people, items, seed=seed)
+    for p in people:
+        engine.favourite(p, max(items, key=truth[p].get))
+    for p in people:
+        for _ in range(8):
+            split, q = engine.step(only=p)
+            if split or q is None:
+                break
+            assert not engine._pointless(p, q.a, q.b)
+            a, b = (sum(truth[p][i] for i in side) for side in (q.a, q.b))
+            engine.prefers(p, *((q.a, q.b) if a >= b else (q.b, q.a)))

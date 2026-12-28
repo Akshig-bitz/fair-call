@@ -386,8 +386,7 @@ class FairSplit:
             # Simple questions can't help, so ask for the missing piece directly.
             candidates = gaps or [g for row in order[:8] for g in self.unproven(self._split(row))]
             for g in candidates:
-                if (only in (None, g.person)
-                        and frozenset([g.a, g.b]) not in self.skipped[g.person]):
+                if only in (None, g.person) and not self._pointless(g.person, g.a, g.b):
                     question = g
                     break
         return None, question
@@ -407,10 +406,10 @@ class FairSplit:
                 gaps = [g for g in sorted(theirs)
                         if find_proof(self.items, self.facts[gap_person], mine, theirs - {g}) is None]
                 for rest, settles in [(theirs, len(gaps))] + [(theirs - {g}, 1) for g in gaps]:
-                    if not gaps or frozenset([mine, rest]) in self.skipped[gap_person]:
+                    if not gaps:
                         continue
                     yes = (totals[:, self._mask(mine)] >= totals[:, self._mask(rest)]).mean()
-                    if yes * settles > best_gain:
+                    if yes * settles > best_gain and not self._pointless(gap_person, mine, rest):
                         best, best_gain = Question(gap_person, mine, rest, True), yes * settles
         return best
 
@@ -443,11 +442,20 @@ class FairSplit:
                 if gain[k] <= best_gain:
                     break
                 a, b = map(frozenset, pairs[k])
-                if frozenset([a, b]) in self.skipped[p]:
+                if self._pointless(p, a, b):
                     continue
                 best, best_gain = Question(p, a, b), gain[k]
                 break
         return best
+
+    def _pointless(self, person, a, b):
+        """True if they'd rather not answer this, or their other answers already settle it.
+
+        The guesses alone can't tell: if they all happen to be ties, rounding makes a settled question look open.
+        """
+        facts = self.facts[person]
+        return frozenset([a, b]) in self.skipped[person] or any(
+            find_proof(self.items, facts, *pair) is not None for pair in ((a, b), (b, a)))
 
     # ---- explaining the result
 
