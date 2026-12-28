@@ -47,19 +47,33 @@ python3 play.py group        # a whole group, typing for each person in turn
 python3 -m pytest -q         # automatic checks
 ```
 
-For real calls, copy `.env.example` to `.env`, fill it in, run
-`python3 server.py`, and point your Twilio number's voice webhook at
-`https://YOUR-HOST/voice`.
+For real calls, copy `.env.example` to `.env`, fill it in, and run
+`python3 server.py`. Twilio has to be able to reach it, so use a tunnel like
+ngrok, or host it.
 
-For a group, add these to `.env` and run `python3 group_call.py` while the
-server is running. Ask everyone first if they're happy to be called.
+## Put it online
+
+It needs one small server that stays awake (about 150 MB of memory). Any host
+that runs a `Dockerfile` works. On Railway:
+
+1. Make a project from this repo, and generate a domain for it.
+2. Add the variables `GEMINI_API_KEY`, `TWILIO_ACCOUNT_SID`,
+   `TWILIO_AUTH_TOKEN` and `TWILIO_NUMBER`. Its page says `running` when
+   nothing is missing.
+3. Put the domain in your own `.env` as `PUBLIC_HOST`, and run
+   `python3 go_live.py`. It checks the server, then points your number at it.
+
+## Ring a real group
+
+Add these to `.env` and run `python3 group_call.py`. Ask everyone first if
+they're happy to be called.
 
 ```
 MY_NAME=Asha
 GROUP=Riya:+919800000000, Kabir:+919900000000
 ```
 
-It only rings the numbers in that file. If someone doesn't pick up, it tries
+It only rings the numbers in your own file. If someone doesn't pick up, it tries
 again, and if they say no, it doesn't ring them any more.
 
 ## Tested on made-up families

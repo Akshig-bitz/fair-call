@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from twilio.request_validator import RequestValidator
 
+import go_live
 import server
 from ai import AT, Gemini, check
 from conversation import YOU, Conversation
@@ -58,8 +59,8 @@ def phone(monkeypatch):
     return TestClient(server.app)
 
 
-def ring(phone):
-    form = {"CallSid": "CA1", "From": "+100"}
+def ring(phone, number="+100", direction="inbound"):
+    form = {"CallSid": "CA1", "From": number, "Direction": direction}
     signature = RequestValidator("secret").compute_signature("https://example.test/voice", form)
     return phone.post("/voice", data=form, headers={"X-Twilio-Signature": signature})
 
@@ -116,6 +117,52 @@ def test_daily_limit(phone, monkeypatch):
     monkeypatch.setattr(server, "CALLS_PER_DAY", 1)
     ring(phone)
     assert "busy day" in ring(phone).text
+
+
+def test_one_person_cannot_use_up_the_line(phone, monkeypatch):
+    monkeypatch.setattr(server, "CALLS_EACH", 2)
+    assert ["busy day" in ring(phone).text for _ in range(3)] == [False, False, True]
+    assert "busy day" not in ring(phone, "+200").text
+    assert not any("busy day" in ring(phone, "+300", "outbound-api").text for _ in range(5))  # calls we make ourselves
+
+
+def test_it_says_what_is_missing(phone, monkeypatch):
+    for name in ("TWILIO_AUTH_TOKEN", "TWILIO_ACCOUNT_SID", "TWILIO_NUMBER"):
+        monkeypatch.setenv(name, "private")
+    assert phone.get("/").json() == {"fair_call": "running"}
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", " ")
+    assert phone.get("/").json() == {"fair_call": "not ready", "missing": ["TWILIO_AUTH_TOKEN"]}
+    assert "private" not in phone.get("/").text
+
+
+# ---------------------------------------------------------------- going live
+
+@pytest.fixture
+def internet(phone, monkeypatch):
+    """go_live.py talks to our own server here, instead of the real internet."""
+    for name in ("TWILIO_AUTH_TOKEN", "TWILIO_ACCOUNT_SID", "TWILIO_NUMBER"):
+        monkeypatch.setenv(name, "private")
+    monkeypatch.setattr(go_live.httpx, "get", lambda url, timeout: phone.get(url))
+    monkeypatch.setattr(go_live.httpx, "post", lambda url, timeout, **rest: phone.post(url, **rest))
+    return monkeypatch
+
+
+def test_going_live_checks_the_server(internet):
+    assert go_live.check_server("example.test", "secret", "+1318") is None
+    assert "isn't the same" in go_live.check_server("example.test", "another token", "+1318")
+    internet.setenv("TWILIO_NUMBER", "")
+    assert "TWILIO_NUMBER" in go_live.check_server("example.test", "secret", "+1318")
+
+
+def test_going_live_changes_nothing_if_something_is_wrong(internet):
+    internet.setattr(go_live, "load_dotenv", lambda: None)
+    internet.setattr(go_live, "Client", lambda *_: pytest.fail("it touched the Twilio account"))
+    for host, token, problem in [("", "secret", "Fill these in"), ("abc.ngrok-free.dev", "secret", "still your laptop"),
+                                 ("example.test", "another token", "isn't the same")]:
+        internet.setenv("PUBLIC_HOST", host)
+        internet.setenv("TWILIO_AUTH_TOKEN", token)
+        with pytest.raises(SystemExit, match=problem):
+            go_live.main()
 
 
 # ---------------------------------------------------------------- timing
