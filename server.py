@@ -1,10 +1,11 @@
 """Connects a real phone call to the conversation, through Twilio.
 
-  1. Someone rings the number. Twilio asks /voice what to do.
+  1. Someone rings the number, or calls from the website. Twilio asks /voice what to do.
   2. We tell it to open a live line to /live using Conversation Relay.
   3. Twilio turns speech into text, we reply with text, Twilio speaks it.
 
 For a group (see group.py), group_call.py asks /start, and we ring everyone ourselves.
+The website itself is in website.py.
 
 Run:  python3 server.py      (or host it, see README.md)
 """
@@ -20,11 +21,13 @@ from datetime import date
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.middleware.gzip import GZipMiddleware
 from twilio.base.exceptions import TwilioRestException
 from twilio.request_validator import RequestValidator
 from twilio.rest import Client
 from twilio.twiml.voice_response import Connect, VoiceResponse
 
+import website
 from ai import from_settings
 from conversation import Conversation
 from group import Group, GroupCall, read_people
@@ -41,6 +44,9 @@ VOICE = os.getenv("VOICE", "UgBBYS2sOqTuMpoF3BR0-v4")    # the "-v4" part is the
 SHOW_WORDS = os.getenv("SHOW_WORDS") == "1"             # print what was heard, for testing only
 
 app = FastAPI()
+app.add_middleware(GZipMiddleware)  # a quicker page on slow phones
+app.include_router(website.router)
+app.mount("/site", website.Files(directory=website.SITE))
 ai = from_settings()
 
 # How long a pause must be before we decide the caller has finished, in milliseconds.
@@ -62,7 +68,10 @@ BREATHER = 4        # between two calls to the same phone
 LONGEST_CALL = 600  # after this we stop waiting to hear that a call is over
 
 # The recogniser expects American English unless we tell it where the caller is.
-ACCENTS = {"+91": "en-IN", "+44": "en-GB", "+61": "en-AU", "+64": "en-NZ"}
+# A phone number shows that, and so does the time zone of a browser.
+ACCENTS = {"+91": "en-IN", "+44": "en-GB", "+61": "en-AU", "+64": "en-NZ",
+           "Asia/Calcutta": "en-IN", "Asia/Kolkata": "en-IN", "Europe/London": "en-GB", "Australia/": "en-AU",
+           "Pacific/Auckland": "en-NZ"}
 
 passes = {}  # one-time passes, so only calls we answered can open the live line
 today = {"date": None, "calls": 0, "callers": Counter()}
@@ -100,6 +109,14 @@ def belongs(spoken, text):
     return spoken[-12:] in text
 
 
+def took(heard, choices):
+    """Which of the choices their words meant, so the page can mark it. None if it was something else."""
+    word = {"a": "one", "b": "two", "why": "why is it fair", "done": "no, that's all"}.get(heard.kind, heard.kind)
+    if heard.kind == "pick" and heard.things:
+        word = heard.things[0]
+    return choices.index(word) if word in choices else None
+
+
 def left_to_say(text, spoken):
     """What we hadn't said yet when we were cut off, from the start of that sentence."""
     ends = [stop.end() for stop in re.finditer(r"[.?!] ", text) if stop.end() <= len(spoken or "") + 1]
@@ -114,7 +131,7 @@ def missing():
         name for name in ("TWILIO_AUTH_TOKEN", "TWILIO_ACCOUNT_SID", "TWILIO_NUMBER") if not os.getenv(name, "").strip()]
 
 
-@app.get("/")
+@app.get("/health")
 def health():
     return {"fair_call": "not ready", "missing": missing()} if missing() else {"fair_call": "running"}
 
@@ -127,26 +144,46 @@ async def signed(request):
         request.headers.get("X-Twilio-Signature", ""))
 
 
+def busy(caller):
+    """True if we've had enough calls today, or enough from this caller."""
+    if today["date"] != date.today():
+        today.update(date=date.today(), calls=0, callers=Counter())
+    return today["calls"] >= CALLS_PER_DAY or today["callers"][caller] >= CALLS_EACH
+
+
+website.router.busy = busy
+
+
 @app.post("/voice")
 async def voice(request: Request):
     if not await signed(request):
         return Response("Not from Twilio", status_code=403)
 
     answer, form = VoiceResponse(), await request.form()
-    if today["date"] != date.today():
-        today.update(date=date.today(), calls=0, callers=Counter())
-    if not str(form.get("Direction")).startswith("outbound"):  # they rang us
-        today["callers"][form.get("From")] += 1
-    if today["calls"] >= CALLS_PER_DAY or today["callers"][form.get("From")] > CALLS_EACH:
+    caller = None if str(form.get("Direction")).startswith("outbound") else form.get("From")  # None if we rang them
+    if busy(caller):
         answer.say("Fair Call has had a busy day. Please try again tomorrow.")
         return Response(str(answer), media_type="application/xml")
+
+    # A call from the website brings the key of its own screen. call_me.py can ask for one too.
+    watch = request.query_params.get("watch")
+    if watch and watch not in website.screens:
+        website.open_screen(watch)
+    screen = website.screens.get(watch or form.get("key"))
+    if str(caller).startswith("client:"):
+        if not screen or screen.used:
+            answer.say("Please reload the page, and try again.")
+            return Response(str(answer), media_type="application/xml")
+        screen.used = True
     today["calls"] += 1
+    if caller:
+        today["callers"][caller] += 1
 
     now = time.monotonic()
-    for old in [p for p, (made, _) in passes.items() if now - made > 60]:
+    for old in [ticket for ticket, visit in passes.items() if now - visit["made"] > 60]:
         del passes[old]
     ticket = secrets.token_urlsafe(24)
-    passes[ticket] = (now, request.query_params.get("ring"))
+    passes[ticket] = {"made": now, "ring": request.query_params.get("ring"), "screen": screen, "zone": form.get("zone")}
     connect = Connect()
     connect.conversation_relay(
         url=f"wss://{HOST}/live", tts_provider="ElevenLabs", voice=VOICE,
@@ -169,19 +206,22 @@ async def live(socket: WebSocket):
         setup = {}
     ticket = (setup.get("customParameters") or {}).get("ticket")
     try:
-        allowed = passes.pop(ticket, None)
-        if setup.get("type") != "setup" or allowed is None:
+        visit = passes.pop(ticket, None)
+        if setup.get("type") != "setup" or visit is None:
             return await socket.close(1008)
-        ring = rings.get(allowed[1])
-        if allowed[1] and not ring:
+        ring = rings.get(visit["ring"])
+        if visit["ring"] and not ring:
             return await socket.close(1008)
         call = ring.pick_up() if ring else Conversation(ai)
-        line = Line(socket, setup, call)
+        screen = ring.screen if ring else visit["screen"]
+        line = Line(socket, setup, call, screen, visit["zone"])
         try:
             await asyncio.wait_for(line.run(), MOST_SECONDS)
         except asyncio.TimeoutError:
             await line.speak("I'm sorry, we've run out of time for this call. Please ring again.")
             await asyncio.sleep(5)
+        finally:
+            line.close()
         await line.send(type="end")
     except (WebSocketDisconnect, RuntimeError):
         pass  # the caller hung up
@@ -192,13 +232,18 @@ async def live(socket: WebSocket):
 class Ring:
     """One call we make to one person of a group."""
 
-    def __init__(self, group, person):
-        self.group, self.person, self.call = group, person, None
+    def __init__(self, group, person, screen=None):
+        self.group, self.person, self.screen, self.call = group, person, screen, None
         self.over = asyncio.Event()
 
     def pick_up(self):
         self.call = GroupCall(self.group, self.person.name, ai)
+        self.show("on the phone")
         return self.call
+
+    def show(self, state):
+        if self.screen:
+            self.screen.person(self.person.name, state)
 
 
 @app.post("/start")
@@ -213,8 +258,11 @@ async def start(request: Request):
         people = read_people(form.get("name", ""), form.get("number", ""), form.get("group", ""))
     except ValueError as error:
         return {"problem": str(error)}
-    running["group"] = asyncio.create_task(ring_group(Group(people)))
-    return {"calling": [p.name for p in people]}
+    group, watch = Group(people), form.get("watch")
+    group.shown, group.recorded = bool(watch), bool(form.get("record"))  # everyone is told
+    screen = website.screens[website.open_screen(watch, [p.name for p in people])] if watch else None
+    running["group"] = asyncio.create_task(ring_group(group, screen))
+    return {"calling": [p.name for p in people], "demo": group.demo}
 
 
 @app.post("/ended")
@@ -229,13 +277,13 @@ async def ended(request: Request):
     return Response(status_code=204)
 
 
-async def ring_group(group):
+async def ring_group(group, screen=None):
     """Keep ringing whoever is next until everyone has heard the result."""
     try:
         while people := group.next_calls():
             # The same phone can't take two calls at once, so ring each number only once at a time.
             by_number = {p.number: p for p in reversed(people)}
-            await asyncio.gather(*(ring_one(group, p) for p in by_number.values()))
+            await asyncio.gather(*(ring_one(group, p, screen) for p in by_number.values()))
             await asyncio.sleep(BREATHER)
         print("\nThe group is done.\n" + group.report())
     except TwilioRestException as error:
@@ -243,28 +291,34 @@ async def ring_group(group):
     except Exception:
         traceback.print_exc()
         print("\nSomething broke, so I've stopped calling this group.")
+    finally:
+        if screen:
+            screen.over()
 
 
-async def ring_one(group, person):
+async def ring_one(group, person, screen=None):
     if person.tries:
         await asyncio.sleep(LATER if person.later else RETRY)
-    ring, key = Ring(group, person), secrets.token_urlsafe(8)
+    ring, key = Ring(group, person, screen), secrets.token_urlsafe(8)
     rings[key] = ring
     try:
         print(f"Ringing {person.name}")
-        await asyncio.to_thread(dial, person.number, key)
+        ring.show("ringing")
+        await asyncio.to_thread(dial, person.number, key, group.recorded)
         await asyncio.wait_for(ring.over.wait(), LONGEST_CALL)
     except asyncio.TimeoutError:
         pass
     finally:
         del rings[key]
     group.finish(person.name, ring.call)
+    ring.show("happy with it" if person.agreed else "wants to talk about it" if person.told else
+              "has answered" if person.spoken else "didn't answer")
 
 
-def dial(number, key):
+def dial(number, key, record):
     client = Client(os.getenv("TWILIO_ACCOUNT_SID"), AUTH_TOKEN)
     client.calls.create(to=number, from_=os.getenv("TWILIO_NUMBER"), url=f"https://{HOST}/voice?ring={key}",
-                        status_callback=f"https://{HOST}/ended?ring={key}", timeout=30, time_limit=480)
+                        status_callback=f"https://{HOST}/ended?ring={key}", timeout=30, time_limit=480, record=record)
 
 
 # ---------------------------------------------------------------- one live call
@@ -272,11 +326,14 @@ def dial(number, key):
 class Line:
     """Carries words between Twilio and the conversation, and keeps the timing polite."""
 
-    def __init__(self, socket, setup, call):
-        self.socket, self.call = socket, call
+    def __init__(self, socket, setup, call, screen=None, zone=None):
+        self.socket, self.call, self.screen = socket, call, screen
+        self.reads = bool(screen) and not screen.people  # they can see our questions, not only hear them
+        self.inbox = asyncio.Queue()  # what Twilio tells us, and taps on the page
+        self.picture = None           # what to draw on the screen
         them = "to" if str(setup.get("direction")).startswith("outbound") else "from"
-        number = str(setup.get(them) or "")
-        self.accent = next((accent for code, accent in ACCENTS.items() if number.startswith(code)), None)
+        where = zone or str(setup.get(them) or "")
+        self.accent = next((accent for place, accent in ACCENTS.items() if where.startswith(place)), None)
         self.patience, self.hints = LISTING, EXPECT
         self.text = ""        # what we said last
         self.replied = None   # when we last replied to them. None if we've only greeted or nudged them
@@ -286,6 +343,7 @@ class Line:
         self.latest = 0       # when we last heard a word of it
         self.nudges = self.noises = 0
         self.deadline = 0     # if nothing happens by then, it's our turn to do something
+        self.reader = None
 
     async def send(self, **message):
         await self.socket.send_json(message)
@@ -299,6 +357,8 @@ class Line:
         await self.speak(text)
         self.text = text
         self.wait(speaking_time(text) + self.quiet())
+        if self.screen:
+            self.screen.said(self.call.me, text, self.picture)
         if SHOW_WORDS:
             print("said:", text)
 
@@ -321,17 +381,45 @@ class Line:
                 "hints": ",".join(EXPECT)})
         # On a bad line they can press 1 or 2 instead of speaking.
         await self.send(type="config", session={"dtmfDetection": True, "reportInputDuringAgentSpeech": "dtmf"})
+        if self.screen:
+            self.picture = self.draw()
+            self.screen.press = lambda number: self.inbox.put_nowait({"type": "dtmf", "digit": number})
+        self.reader = asyncio.create_task(self.read())
         await self.say(self.call.greeting)
         while True:
             try:
-                message = await asyncio.wait_for(self.socket.receive_json(),
-                                                 max(0.05, self.deadline - time.monotonic()))
+                message = await asyncio.wait_for(self.inbox.get(), max(0.05, self.deadline - time.monotonic()))
             except asyncio.TimeoutError:
                 if self.call.done:
                     return  # we've said goodbye
                 await self.silence()
                 continue
+            if message is None:
+                raise WebSocketDisconnect
             await self.receive(message)
+
+    async def read(self):
+        """Everything Twilio sends, in order. None once the line is closed."""
+        try:
+            while True:
+                self.inbox.put_nowait(await self.socket.receive_json())
+        except (WebSocketDisconnect, RuntimeError, ValueError, KeyError):
+            self.inbox.put_nowait(None)
+
+    def close(self):
+        if self.reader:
+            self.reader.cancel()
+        if self.screen:
+            self.screen.press = None
+            if not self.screen.people:  # for a group there are more calls to come
+                self.screen.over()
+
+    def draw(self):
+        try:
+            return self.screen.picture(self.call)
+        except Exception:  # a drawing problem must never spoil the call
+            traceback.print_exc()
+            return None
 
     async def receive(self, message):
         kind, name = message.get("type"), message.get("name")
@@ -340,13 +428,16 @@ class Line:
                 self.cut = self.cut or message
                 self.wait(self.quiet())
         elif kind == "dtmf":
-            keys = {"1": "one", "2": "two"} if self.call.stage == "question" else {"1": "yes", "2": "no"}
-            await self.answer(keys.get(str(message.get("digit")), "repeat"), pressed=True)
+            key, choices = str(message.get("digit")), self.call.choices
+            await self.answer(choices[int(key) - 1] if key.isdigit() and 0 < int(key) <= len(choices) else "repeat",
+                              pressed=True)
         elif kind == "prompt":
             await self.listen(message.get("voicePrompt") or "", message.get("last", True))
         elif kind == "info" and name in ("agentSpeaking", "clientSpeaking"):
             # While either side is talking, never ask "are you still there?"
             talking = str(message.get("value")).lower() in ("on", "true", "start", "started")
+            if self.screen:
+                self.screen.show("talking", who="us" if name == "agentSpeaking" else self.call.me, on=talking)
             if not (talking and self.call.done):
                 self.wait(speaking_time(self.text) + 30 if talking else self.quiet())
         elif kind == "info" and name == "configUpdated":
@@ -370,6 +461,8 @@ class Line:
                 if self.began is None or now - self.latest > 2.5:
                     self.began = now
                 self.latest, self.nudges = now, 0
+                if self.screen:
+                    self.screen.hearing(self.call.me, words)
             self.wait(AFTER_BYE + 1 if self.call.done else QUIET)
 
     async def answer(self, words, pressed=False):
@@ -377,14 +470,17 @@ class Line:
         cut = self.cut or {}
         # We hear about a sentence once it's over, so if we missed the start, work back from its length.
         began = self.began or time.monotonic() - 0.35 * len(words.split()) - self.patience["turnMinSilence"] / 1000
-        continued = not pressed and self.replied is not None and (
+        clear = pressed or self.reads and self.call.fits(words)
+        continued = not clear and self.replied is not None and (
             began - self.replied < TOO_SOON or cut.get("durationUntilInterruptMs", 9999) < 900)
         if not continued:
-            self.cut_off = not pressed and missed_question(self.text, cut.get("utteranceUntilInterrupt"))
+            self.cut_off = not clear and missed_question(self.text, cut.get("utteranceUntilInterrupt"))
         self.cut = self.began = None
         self.nudges = 0
 
         started = time.monotonic()
+        if self.screen:
+            self.screen.heard(self.call.me, words)
         thinking = asyncio.create_task(asyncio.to_thread(self.think, words, self.cut_off, continued))
         if not (await asyncio.wait({thinking}, timeout=SLOW))[0]:
             await self.speak("One second.", preemptible=False)
@@ -411,11 +507,17 @@ class Line:
         self.replied = time.monotonic()
 
     def think(self, words, cut_off, continued):
+        choices = self.call.choices
         try:
-            return self.call.reply(words, cut_off, continued)
+            text = self.call.reply(words, cut_off, continued)
         except Exception:  # whatever breaks, never leave the caller with silence
             traceback.print_exc()
-            return self.call.recover()
+            text = self.call.recover()
+        if self.screen:
+            self.picture = self.draw()
+            if self.picture and self.call.heard:
+                self.picture["took"] = took(self.call.heard, choices)
+        return text
 
     async def pick_up(self):
         """A noise cut us off, not the caller. Carry on from that sentence."""

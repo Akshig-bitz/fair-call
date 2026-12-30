@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fair Call splits what you share, and proves it's fair</title>
+<meta name="description" content="A phone call that asks each person a few this-or-that questions, and finds a split it can prove is fair to everyone.">
+<meta name="theme-color" content="#DCE5F7">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Fair Call: splits what you share, and proves it's fair">
+<meta property="og:description" content="It phones each person, asks a few this-or-that questions, and works out who gets what.">
+<meta property="og:image" content="https://{{address}}/site/preview.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/site/icon.svg">
+<link rel="preload" href="/site/fonts/handjet.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site/style.css">
+</head>
+<body data-calls="{{browser calls}}">
+
+<header>
+  <a class="name" href="/">Fair Call</a>
+  <a class="number" href="tel:{{number}}">{{spaced number}}</a>
+</header>
+
+<main>
+  <section class="stage" id="stage" data-view="welcome">
+    <div class="talk">
+
+      <div class="view" id="welcome">
+        <h1>Splits what you share. Proves it's fair.</h1>
+        <p>Moving out, or sharing things out in the family? Fair Call phones each person, asks a few quick
+          this-or-that questions, and works out who gets what. Nobody has to name a price.</p>
+        <button class="main" id="start" type="button">Talk to it now</button>
+        <p class="note" id="how">Right here in your browser, with your microphone. It's free and takes about 3 minutes.
+          Or ring <a href="tel:{{number}}">{{spaced number}}</a>.</p>
+      </div>
+
+      <div class="view" id="call">
+        <p class="status"><span class="wave" id="wave" aria-hidden="true"></span><span id="status">Connecting your call</span></p>
+        <p class="lead" id="lead"></p>
+        <p class="ask" id="ask" aria-live="polite"></p>
+        <div class="choices" id="choices"></div>
+        <p class="you" id="you"></p>
+        <p class="controls">
+          <button id="mute" type="button" aria-pressed="false">Mute</button>
+          <button id="hangup" type="button">Hang up</button>
+        </p>
+      </div>
+
+      <div class="view" id="group">
+        <h2>Calling everyone</h2>
+        <ul class="lanes" id="lanes"></ul>
+      </div>
+
+      <div class="view" id="result">
+        <h2 id="outcome"></h2>
+        <ul class="piles" id="piles"></ul>
+        <p id="after"></p>
+        <div class="check" id="my-check"></div>
+        <button class="main" id="again" type="button">Call again</button>
+      </div>
+
+    </div>
+
+    <figure class="cloth">
+      <div class="frame">
+        <canvas id="quilt" role="img" aria-label="A quilt. Every patch is one way to split the things."></canvas>
+        <ul class="closeup" id="closeup" hidden></ul>
+      </div>
+      <figcaption>
+        <ul class="people" id="people"></ul>
+        <p id="count"></p>
+        <p class="subtitles" id="subtitles" hidden></p>
+        <button class="replay" id="replay" type="button" hidden>Play the example again</button>
+      </figcaption>
+    </figure>
+  </section>
+
+  <section class="piece">
+    <h2>With real people, it phones everyone</h2>
+    <div>
+      <p>What you can try here is a practice call with two pretend flatmates. With real people, each of you gets
+        your own call, and nobody hears what the others said.</p>
+      <ol class="calls">
+        <li class="p0"><p><strong>It rings you.</strong> You say what needs sharing, and answer your questions.</p></li>
+        <li class="p1"><p><strong>It rings Riya.</strong> She answers hers.</p></li>
+        <li class="p2"><p><strong>It rings Kabir.</strong> He answers his. Now it can prove a split, so he hears it right away.</p></li>
+        <li class="p1"><p><strong>It rings Riya back.</strong> Is she happy with it?</p></li>
+        <li class="p0"><p><strong>It rings you back.</strong> You hear the split, and what the others think of it.</p></li>
+      </ol>
+      <p>Someone's going by train and can't take the fridge? They'll never get it. The line drops? It rings back and
+        carries on. Someone doesn't want these calls? It won't ring them again.</p>
+    </div>
+  </section>
+
+  <section class="piece">
+    <h2>What fair means here</h2>
+    <div>
+      <p>Look at anyone else's pile and take out any one thing. You'd still rather keep your own. That has to hold for
+        every person, whichever thing you take out.</p>
+      <div class="check" id="example-check"></div>
+      <p>Mathematicians call this EFX: envy-free up to any item. For three people, a split like this always exists. That
+        was proven in 2020. For four, nobody knows yet.</p>
+    </div>
+  </section>
+
+  <section class="piece">
+    <h2>The AI listens. The maths decides.</h2>
+    <div>
+      <p>An AI model helps work out what you said when the line is bad or your answer is unusual. It is never asked who
+        should get what.</p>
+      <p>That part is a solver. It looks for a split that your own answers already prove is fair, then checks the proof
+        again with exact fractions. If it can't prove one, it says so instead of guessing.</p>
+    </div>
+  </section>
+
+  <section class="piece">
+    <h2>Good to know</h2>
+    <dl>
+      <dt>How big can it be?</dt><dd>2 or 3 people, and 3 to 9 things.</dd>
+      <dt>Is my call recorded?</dt><dd>No. Twilio carries the call and turns speech into text, and Google's Gemini helps
+        with unclear answers. When the call ends, Fair Call forgets it.</dd>
+      <dt>Is the split binding?</dt><dd>No, it's a suggestion. Nothing is final unless everyone agrees.</dd>
+      <dt>What about one huge thing, like land?</dt><dd>Even a fair split can feel short then. It tells you so, and suggests
+        evening it out with money.</dd>
+      <dt>Which languages?</dt><dd>English for now.</dd>
+    </dl>
+  </section>
+</main>
+
+<footer>
+  <p>Made by Akshata Kabra for the Twilio Voice AI Hackathon.
+    <a href="https://github.com/Akshig-bitz/fair-call">See the code on GitHub</a></p>
+</footer>
+
+<script src="/site/quilt.js"></script>
+<script src="/site/app.js"></script>
+</body>
+</html>

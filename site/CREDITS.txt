@@ -1,0 +1,7 @@
+twilio.min.js      Twilio Voice JavaScript SDK 2.19.2, (c) Twilio, inc.
+                   Apache License 2.0: http://www.apache.org/licenses/LICENSE-2.0
+                   https://github.com/twilio/twilio-voice.js
+
+fonts/handjet      (c) 2018 The Handjet Project Authors, https://github.com/rosettatype/Handjet
+fonts/anek-latin   (c) 2021 The Anek Project Authors, https://github.com/EkType/Anek
+                   Both under the SIL Open Font License 1.1: https://openfontlicense.org

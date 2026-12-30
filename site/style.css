@@ -1,0 +1,244 @@
+/* Colours from block-printed cotton: cloth dipped once in indigo, ink dipped eight times,
+   and one colour each for the three people. */
+:root {
+  --cloth: #DCE5F7;
+  --thread: #B4C2E4;
+  --ink: #1B2460;
+  --cotton: #FBFBF8;
+  --p0: #3549B6;
+  --p1: #C4372F;
+  --p2: #F2AE2A;
+}
+
+@font-face {
+  font-family: Handjet;
+  src: url(fonts/handjet.woff2) format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Anek Latin";
+  src: url(fonts/anek-latin.woff2) format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+
+body {
+  background: var(--cloth);
+  color: var(--ink);
+  font: 420 1.1875rem/1.5 "Anek Latin", system-ui, sans-serif;
+}
+header, main, footer { max-width: 84rem; margin: auto; padding-inline: clamp(1.25rem, 4vw, 3.5rem); }
+a { color: inherit; text-underline-offset: 0.2em; }
+a[href^="tel:"] { white-space: nowrap; }
+ul, ol { list-style: none; padding: 0; }
+button { font: inherit; color: inherit; cursor: pointer; border-radius: 0; }
+:focus-visible { outline: 3px solid var(--p1); outline-offset: 3px; }
+
+/* The headings are stitched: this typeface builds its letters out of little shapes. */
+h1, h2, .name {
+  font-family: Handjet, sans-serif;
+  font-variation-settings: "ELSH" 12, "ELGR" 1;
+  font-weight: 800;
+  line-height: 0.88;
+  text-wrap: balance;
+}
+h1 { font-size: clamp(3.75rem, 7.4vw, 6.75rem); }
+h2 { font-size: clamp(2.5rem, 4vw, 3.5rem); line-height: 0.92; }
+.name { font-size: 2.25rem; text-decoration: none; }
+
+header { display: flex; justify-content: space-between; align-items: baseline; padding-block: 1.25rem; }
+.number { font-weight: 600; text-decoration: none; }
+.note { font-size: 1rem; }
+
+/* ---------------------------------------------------------------- the stage */
+
+.stage {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: clamp(2rem, 5vw, 5rem);
+  align-items: start;
+  padding-block: clamp(1rem, 3vh, 2.5rem) 5rem;
+}
+.view { display: none; }
+.stage[data-view="welcome"] #welcome, .stage[data-view="call"] #call,
+.stage[data-view="group"] #group, .stage[data-view="result"] #result {
+  display: grid;
+  gap: 1.5rem;
+  justify-items: start;
+}
+#welcome p { max-width: 32rem; }
+
+.main {
+  padding: 1.05rem 1.9rem 0.95rem;
+  border: 0;
+  background: var(--ink);
+  color: var(--cotton);
+  font-size: 1.5rem;
+  font-weight: 600;
+  outline: 2px dashed var(--thread);
+  outline-offset: -7px;
+}
+.main:hover { background: var(--p0); }
+.main:focus-visible { outline: 3px solid var(--p1); outline-offset: 3px; }
+
+.cloth { display: grid; gap: 1rem; width: 100%; max-width: min(40rem, 74vh); justify-self: end; }
+.frame { position: relative; aspect-ratio: 1; container-type: size; }
+#quilt { display: block; width: 100%; height: 100%; }
+#count { font-weight: 600; }
+.people { display: flex; flex-wrap: wrap; gap: 0.25rem 1.5rem; }
+.people li { font-weight: 600; }
+.people li span { font-weight: 420; }
+.people li::before, .piles li::before {
+  content: "";
+  display: inline-block;
+  width: 0.85em;
+  height: 0.85em;
+  margin-right: 0.5em;
+  background: var(--person);
+}
+.p0 { --person: var(--p0); --on: var(--cotton); }
+.p1 { --person: var(--p1); --on: var(--cotton); }
+.p2 { --person: var(--p2); --on: var(--ink); }
+.nobody { --person: var(--thread); --on: var(--ink); }
+.subtitles { min-height: 3.1em; margin-top: 0.35rem; }
+.replay { padding: 0; border: 0; background: none; text-decoration: underline; text-underline-offset: 0.2em; }
+
+/* The chosen patch, close up: one stripe for every thing. */
+.closeup {
+  position: absolute;
+  left: 13%;
+  width: 74%;
+  padding: 2.4cqw;
+  background: var(--cotton);
+  outline: 0.6cqw dashed var(--ink);
+  outline-offset: -1.6cqw;
+  box-shadow: 0 1.2rem 3rem #1b246059;
+  animation: arrive 700ms 700ms cubic-bezier(0.2, 0.9, 0.3, 1.1) backwards;
+}
+.closeup.low { bottom: 6%; }
+.closeup.high { top: 6%; }
+.closeup li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  height: min(6.6cqh, 56cqh / var(--things));
+  padding: 0.1em 0.9rem 0;
+  background: var(--person);
+  color: var(--on);
+  font-size: min(1.1875rem, 5.6cqw, 40cqh / var(--things));
+  font-weight: 650;
+  line-height: 1;
+}
+.closeup li span { font-weight: 420; }
+@keyframes arrive { from { opacity: 0; scale: 0.04; } }
+
+/* ---------------------------------------------------------------- the call */
+
+#call { gap: 1.1rem; width: 100%; }
+.status { display: flex; align-items: center; gap: 0.8rem; font-weight: 600; }
+.wave { display: flex; align-items: center; gap: 4px; height: 1.75rem; }
+.wave i { width: 4px; height: 100%; background: var(--p1); transform: scaleY(0.25); transition: transform 90ms linear; }
+.lead { max-width: 34rem; }
+.ask { font-size: clamp(1.75rem, 3vw, 2.5rem); font-weight: 600; line-height: 1.18; text-wrap: balance; min-height: 2.4em; }
+.choices { display: flex; flex-wrap: wrap; gap: 0.75rem; width: 100%; }
+.choices button {
+  padding: 0.8rem 1.25rem 0.7rem;
+  border: 0;
+  background: var(--cotton);
+  outline: 2px dashed var(--thread);
+  outline-offset: -6px;
+  font-weight: 600;
+  text-align: left;
+}
+.choices button span { display: block; font-weight: 420; }
+.choices.two { display: grid; grid-template-columns: 1fr 1fr; }
+.choices.two button { padding: 1.35rem 1.4rem; font-size: 1.3125rem; line-height: 1.25; }
+@media (hover: hover) { .choices button:hover:enabled { outline-color: var(--ink); } }
+.choices button.picked { background: var(--ink); color: var(--cotton); }
+.choices button:focus-visible { outline: 3px solid var(--p1); outline-offset: 3px; }
+.choices button:disabled { cursor: default; }
+.you { min-height: 1.5em; opacity: 0.7; }
+.you.done { opacity: 1; }
+.controls { display: flex; gap: 0.75rem; }
+.controls button { padding: 0.6rem 1.2rem 0.5rem; border: 2px solid var(--ink); background: none; font-weight: 600; }
+.controls button[aria-pressed="true"] { background: var(--ink); color: var(--cotton); }
+#hangup { border-color: var(--p1); background: var(--p1); color: var(--cotton); }
+.watching .controls, .watching #again { display: none; }
+
+/* A group: a lane for each person */
+.lanes { display: grid; gap: 1rem; width: 100%; }
+.lanes li { min-height: 5.75rem; padding: 1rem 1.25rem 0.9rem; border-left: 0.75rem solid var(--person); background: #ffffff59; }
+.lanes li.live { min-height: 10.5rem; background: var(--cotton); }
+.lanes .who { font-size: 1.375rem; }
+.lanes .who strong { font-weight: 700; }
+.lanes .ask { min-height: 0; margin-block: 0.4rem 0.3rem; font-size: 1.5rem; }
+.lanes .you { min-height: 0; opacity: 1; }
+.lanes .you:not(:empty)::before { content: "\201C"; }
+.lanes .you:not(:empty)::after { content: "\201D"; }
+
+/* ---------------------------------------------------------------- the result, and "try to envy someone" */
+
+.piles { display: grid; gap: 0.4rem; font-size: 1.375rem; font-weight: 600; }
+.piles li span { font-weight: 420; }
+.check { display: grid; gap: 0.9rem; max-width: 38rem; }
+.pile { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; font-weight: 600; }
+.pile button {
+  padding: 0.5rem 0.95rem 0.4rem;
+  border: 0;
+  background: var(--person);
+  color: var(--on);
+  font-weight: 600;
+}
+.pile button[aria-pressed="true"] { background: none; color: var(--ink); outline: 2px dashed var(--person); outline-offset: -2px; text-decoration: line-through; }
+.pile button[aria-pressed="true"]:focus-visible { outline: 3px solid var(--p1); outline-offset: 3px; }
+.pile span { padding: 0.5rem 0.95rem 0.4rem; background: color-mix(in srgb, var(--person) 28%, var(--cloth)); }
+.pile small { font-size: 1rem; font-weight: 420; }
+.verdict { min-height: 3em; font-weight: 600; }
+
+/* ---------------------------------------------------------------- the rest of the page */
+
+.piece {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 1.5rem clamp(2rem, 5vw, 5rem);
+  padding-block: 4rem;
+  border-top: 2px dashed var(--thread);
+}
+.piece > div { display: grid; gap: 1.25rem; max-width: 40rem; }
+.calls { counter-reset: call; display: grid; gap: 0.75rem; }
+.calls li { counter-increment: call; display: flex; gap: 1rem; align-items: baseline; }
+.calls li::before {
+  content: counter(call);
+  flex: none;
+  width: 2.25rem;
+  padding: 0.2rem 0 0.1rem;
+  background: var(--person);
+  color: var(--on);
+  font: 800 1.6rem/1.1 Handjet;
+  text-align: center;
+}
+dl { display: grid; gap: 0.35rem; max-width: 40rem; }
+dt { font-weight: 650; }
+dd { margin: 0 0 1rem; }
+footer p { padding-block: 2rem 3rem; border-top: 2px dashed var(--thread); }
+
+@media (max-width: 60rem) {
+  .stage, .piece { grid-template-columns: minmax(0, 1fr); }
+  .stage { padding-bottom: 3rem; }
+  .cloth { justify-self: start; max-width: 34rem; }
+  .stage[data-view="call"] { gap: 1.25rem; }
+  .stage[data-view="call"] .cloth { order: -1; max-width: min(20rem, 42vh); }
+  .stage[data-view="call"]:not(.settled) .cloth { grid-template-columns: 8rem 1fr; max-width: none; }
+  .piece { padding-block: 3rem; }
+}
+@media (max-width: 30rem) {
+  .choices.two button { padding: 1rem; font-size: 1.125rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
