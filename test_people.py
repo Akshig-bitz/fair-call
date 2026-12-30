@@ -2,6 +2,8 @@
 
 Run:  python3 -m pytest -q
 """
+import random
+
 import pytest
 
 from engine import Question
@@ -165,6 +167,47 @@ def test_finding_out_at_the_end():
     for name, reply in last.items():
         mine = reply.split("You get ")[1].split(".")[0]
         assert all(thing in mine for thing in group.split[name])
+
+
+@pytest.mark.parametrize("who, heard_the_old_one", [
+    ("Farhan", set()), ("Ramesh", {"Farhan"}), ("Sunita", {"Ramesh", "Farhan"})])
+def test_a_new_split_is_only_new_to_people_who_heard_the_old_one(who, heard_the_old_one):
+    group, _ = second_call()
+
+    def complain(call):
+        return "yes" if group.engine.cannot[who] else f"I can't take the {sorted(call.split[who])[0]}"
+    heard = finish(group, {(who, "agree"): complain})
+    assert group.engine.cannot[who] and all(person.agreed for person in group.people)
+    assert {name for name, reply in heard if "there's a new split" in reply} == heard_the_old_one
+
+
+def test_nobody_is_left_agreeing_to_an_old_split():
+    """Whatever people change at the end, everyone last heard the split that counts."""
+    changed = 0
+    for seed in range(40):
+        rng, (group, _) = random.Random(seed), second_call()
+        heard, before = {}, None
+        for _ in range(25):
+            people = group.next_calls()
+            if not people:
+                break
+            call = GroupCall(group, people[0].name, seed=seed)
+            while not call.done and rng.random() > 0.02:  # sometimes the line drops
+                said = {"favourite": call.things[-1], "question": "the first one", "cannot": "no"}.get(call.stage, "yes")
+                if call.stage == "agree" and not call.waiting and rng.random() < 0.4:
+                    refused = sorted(call.engine.cannot[call.me])
+                    said = (f"actually I can take the {refused[0]}" if refused and rng.random() < 0.5 else
+                            f"I can't take the {rng.choice(sorted(call.split[call.me]) or ['sofa'])}")
+                call.reply(said)
+                if call.split:
+                    heard[call.me] = call.split
+            group.finish(call.me, call)
+            changed += bool(before and group.split and group.split != before)
+            before = group.split or before
+        for person in group.people:
+            assert not person.told or not group.split or heard[person.name] == group.split
+            assert not group.split or not group.engine.cannot[person.name] & group.split[person.name]
+    assert changed > 20
 
 
 def test_what_nobody_can_take_is_left_out():

@@ -21,6 +21,7 @@ FIRST, LAST = 7, 10  # most questions in a call: while others are still to come,
 TRIES = 3            # how often we ring someone who doesn't answer
 EXTRA = 3            # how often we ring one person back with more questions
 CANNOT = "Is there anything on the list you can't take, or don't want?"
+ALL_IN = "I've spoken to everyone, and"
 YES_OR_NO = {"who", "willing", "later", "agree"}  # the stages with a yes or no question
 
 
@@ -29,7 +30,8 @@ class Person:
     name: str
     number: str = ""
     spoken: bool = False    # they've answered their questions
-    told: bool = False      # they've heard the result
+    heard: dict = None      # the last split we told them
+    told: bool = False      # that's still the split
     agreed: bool = None
     wants: tuple = ()       # what they'd like to talk about, if they didn't agree
     money: bool = False     # they'd like to even it out with money
@@ -75,9 +77,14 @@ class Group:
         self.people, self.organiser, self.others = people, people[0], people[1:]
         self.things, self.wishes = [], []
         self.engine = self.split = None
-        self.changed = False           # someone couldn't take their share, so there's a new split
         self.problem = ""              # why there's no split, if it can't be done
+        self.shown = self.recorded = False  # for a demo: the calls are on a screen, or recorded
         self.lock = threading.RLock()  # two people can be on the phone at once
+
+    @property
+    def demo(self):
+        """Who else can see or hear these calls. We say so at the start of every one."""
+        return " and ".join(["recorded"] * self.recorded + ["shown on a screen"] * self.shown)
 
     def person(self, name):
         return next(p for p in self.people if p.name == name)
@@ -100,8 +107,10 @@ class Group:
                 waiting = [p for p in self.others if not p.spoken]
                 if waiting:
                     return waiting
-                self.split, question = self.engine.step()
-                if not self.split:
+                split, question = self.engine.step()
+                if split:
+                    self.settle(split)
+                else:
                     person = question and self.person(question.person)
                     if person and person.extra < EXTRA:
                         return [person]
@@ -112,25 +121,29 @@ class Group:
                     return untold
             return [me]
 
+    def settle(self, split):
+        """This is the split now. Anyone who agreed to a different one has to hear it again."""
+        self.split = split
+        for p in self.people:
+            if p.told and p.heard != split:
+                p.told, p.agreed, p.wants, p.money, p.tries = False, None, (), False, 0
+
     def finish(self, name, call=None):
         """A call is over. `call` is None if they never picked up."""
         with self.lock:
             person, outcome = self.person(name), call.outcome if call else None
-            if call and call.changed:  # they couldn't take something, so the others need the new result
-                self.changed = True
-                for p in self.people:
-                    if p is not person:
-                        p.told, p.agreed, p.wants, p.money, p.tries = False, None, (), False, 0
-            if outcome == "told" and self.split and call.split != self.split:
-                return  # what they heard is out of date: someone else just changed it
             person.later = outcome == "later"
+            if call and call.stage == "agree":  # they heard the split, even if the line dropped after that
+                person.spoken, person.heard = True, call.split
             if outcome == "spoken":
                 person.extra += person.spoken
                 person.spoken, person.tries = True, 0
             elif outcome == "told":
-                person.told, person.agreed, person.tries = True, call.agreed, 0
-                person.wants = () if call.agreed else call.wants
-                person.money = call.money and not call.agreed
+                person.tries = 0
+                person.told = call.split == self.split  # not if it changed while they were on the phone
+                if person.told:
+                    person.agreed, person.wants = call.agreed, () if call.agreed else call.wants
+                    person.money = call.money and not call.agreed
             elif outcome == "declined":
                 person.declined, person.wrong = True, call.wrong
             else:
@@ -178,7 +191,7 @@ class GroupCall(Conversation):
         self.agreed = None
         self.wants = ()  # things they'd have liked instead
         self.reminded = self.wrong = self.money = False
-        self.changed = False  # they couldn't take something they were given, so the split is new
+        self.lock = group.lock
         self.about = ABOUT | {
             "ask_who": "I'm Fair Call, an automated helper, not a real person. "
                        + ("You set this call up." if self.leads else
@@ -186,10 +199,24 @@ class GroupCall(Conversation):
             "ask_flatmates": f"{names(self.others)} {'are' if len(self.others) > 1 else 'is'} in this with you. "
                              "Everyone gets their own call.",
         }
+        if group.demo:
+            self.about["ask_private"] = (f"This is a demo, so our call is {group.demo}, and an AI service helps me "
+                                         "understand you. So please don't share anything private.")
 
     @property
     def greeting(self):
-        return f"Hi, this is Fair Call, an automated helper{self._for_whom}. Is this {self.me}?"
+        demo = f" This is a demo, so our call is {self.group.demo}." if self.group.demo else ""
+        return f"Hi, this is Fair Call, an automated helper{self._for_whom}.{demo} Is this {self.me}?"
+
+    @property
+    def everyone(self):
+        return [p.name for p in self.group.people]
+
+    @property
+    def choices(self):
+        if self.waiting or self.stage not in YES_OR_NO | {"cannot"}:
+            return super().choices
+        return ["yes", "no"] if self.stage in YES_OR_NO else ["no"] + [f"I can't take {listing([t])}" for t in self.things]
 
     @property
     def _for_whom(self):
@@ -348,11 +375,12 @@ class GroupCall(Conversation):
         if self.leads and group.problem:
             return self._leave("told", f"{hi} I'm sorry, there's no split yet. {group.problem}, so I won't pretend to "
                                        "have an answer. Nothing has been decided. Take care.")
+        changed = "Someone couldn't take one of the things, so" if self.person.heard not in (None, group.split) else ""
         if group.split:
             self.split = group.split
-            return self._announce(f"{hi} Someone couldn't take one of the things, so there's a new split." if group.changed else hi)
+            return self._announce(f"{hi} {changed} there's a new split." if changed else hi)
         if self.person.spoken:
-            return self._next(f"{hi} I've spoken to everyone, and I just need a little more from you.")
+            return self._next(f"{hi} {changed or ALL_IN} I just need a little more from you.")
         if self.engine and self.engine.history[self.me]:
             self.asked = len(self.engine.history[self.me]) - 1
             return self._next(f"{hi} We got cut off, so let's carry on.")
@@ -368,8 +396,9 @@ class GroupCall(Conversation):
         return f"{hi} {self._ask_if_willing()}"
 
     def _ask_if_willing(self):
-        return (f"{self.boss} asked me to help split some shared things fairly. It's a few quick questions, "
-                "and I won't tell the others what you pick. Is now okay?")
+        promise = "" if self.group.demo else ", and I won't tell the others what you pick"
+        return (f"{self.boss} asked me to help split some shared things fairly. It's a few quick questions{promise}. "
+                "Is now okay?")
 
     # ---- the list belongs to the organiser
 
@@ -422,7 +451,9 @@ class GroupCall(Conversation):
         while self.engine.undo(self.me):
             pass
         self.engine.refuse(self.me, cant)
-        opening += " I won't tell the others what you pick, and you can change the list any time." if self.can_edit else ""
+        if self.can_edit:
+            opening += (" You can change the list any time." if self.group.demo else
+                        " I won't tell the others what you pick, and you can change the list any time.")
         if cant:
             return self._ask_favourite(opening)
         self.stage = "cannot"
@@ -460,9 +491,17 @@ class GroupCall(Conversation):
             return self.current()
         self._understood()
         self.engine.refuse(self.me, mine)
-        self.changed, self.split, self.group.split = True, None, None
-        self.asked = min(self.asked, LAST - 4)  # we may need an answer or two more
+        self._split_again()
         return self._next(f"Thanks for telling me. I'll make sure you don't get {self._the(mine)}.")
+
+    def _on_allow(self, heard):
+        if self.stage == "agree":
+            self._split_again()
+        return super()._on_allow(heard)
+
+    def _split_again(self):
+        self.split = self.group.split = None
+        self.asked = min(self.asked, LAST - 4)  # we may need an answer or two more
 
     def _on_money(self, heard):
         """ "Only if he gives me some money for it." A good way to even things out, but theirs to agree on."""
@@ -491,7 +530,8 @@ class GroupCall(Conversation):
                 self.previous = None
                 opening = "Hmm, that doesn't fit with what you said before, so I'll leave it out."
         if split and everyone:
-            self.split = self.group.split = split
+            self.split = split
+            self.group.settle(split)
             return self._announce(opening)
         if q is None or self.asked >= (LAST if everyone else FIRST):
             return self._leave("spoken", f"{opening} Thanks, that's all I need for now. I'll talk to the others, "
@@ -502,8 +542,8 @@ class GroupCall(Conversation):
     # ---- the result
 
     def _announce(self, opening):
-        if self.leads and (self.changed or not self.person.spoken) or self.leads and any(
-                not p.told and not p.declined and p.tries < TRIES for p in self.group.others):
+        if self.leads and (not self.person.spoken or any(
+                not p.told and not p.declined and p.tries < TRIES for p in self.group.others)):
             return self._leave("spoken", f"{opening} That settles it, I have a split I can prove is fair. "
                                          f"I'll check it with {names(self.others)}, then call you back. Bye for now!")
         self._understood()
