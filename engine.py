@@ -147,6 +147,7 @@ class FairSplit:
         powers = 1 << np.arange(m)
         self._all_splits = self._splits = np.stack([((owners == p) * powers).sum(1)
                                                     for p in range(len(self.people))], 1)
+        self._allowed = np.ones(len(owners), bool)  # which of all the splits give nobody something they can't take
 
     # ---- recording answers
 
@@ -200,7 +201,7 @@ class FairSplit:
         ok = (self._all_splits[:, 0] & left) == left  # park what nobody can take in one place, then drop it
         for k, p in enumerate(self.people):
             ok &= (self._all_splits[:, k] & self._mask(self.cannot[p]) & ~left) == 0
-        self._splits = self._all_splits[ok] & ~left
+        self._splits, self._allowed = self._all_splits[ok] & ~left, ok
         self._feels.clear()
 
     def _usable(self, split, person, other):
@@ -457,7 +458,40 @@ class FairSplit:
         return frozenset([a, b]) in self.skipped[person] or any(
             find_proof(self.items, facts, *pair) is not None for pair in ((a, b), (b, a)))
 
+    # ---- showing it on a screen
+
+    def chances(self):
+        """For every way to split the things: how likely is it to be fair to everyone, from the answers so far?
+
+        The order never changes: first everything to the first person, and the last thing moves on fastest.
+        0 means it's ruled out. This is a good guess, not a proof. Only step() proves things.
+        """
+        every = np.zeros(len(self._all_splits))
+        every[self._allowed] = self._rate_splits()[1]
+        return every
+
+    def place(self, split):
+        """Where this split is in that order."""
+        owner = {item: k for k, p in enumerate(self.people) for item in split[p]}
+        place = 0
+        for item in self.items:
+            place = place * len(self.people) + owner.get(item, 0)
+        return place
+
     # ---- explaining the result
+
+    def checks(self, split, person):
+        """Everything "fair" promises this person: they'd keep their share over anyone else's, minus any one thing.
+
+        Each check is (whose share, the thing taken out, what's left of it, the answers that settle it).
+        """
+        for other in self.people:
+            theirs = self._usable(split, person, other) if other != person else ()
+            for gone in sorted(theirs, key=self.items.index):
+                proof = find_proof(self.items, self.facts[person], split[person], theirs - {gone})
+                if proof is None:
+                    raise ValueError("This split has not been proven fair.")
+                yield other, gone, theirs - {gone}, [f for _, f in proof]
 
     def reasons(self, split, person):
         """Why `person` should be content, using only that person's own answers."""

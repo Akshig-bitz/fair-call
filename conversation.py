@@ -12,6 +12,7 @@ Three rules keep a call from going wrong:
   - Changing the list keeps every answer that still makes sense.
 """
 import re
+from contextlib import nullcontext
 from copy import deepcopy
 
 import numpy as np
@@ -54,9 +55,14 @@ ABOUT = {
 }
 
 
+def aloud(thing):
+    """How we say it, and how the website shows it: "tv" is "TV"."""
+    return " ".join(ALOUD.get(w, w) for w in thing.split())
+
+
 def listing(things):
     """ "the fan, the lamp and the TV" """
-    things = ["the " + " ".join(ALOUD.get(w, w) for w in t.split()) for t in things]
+    things = ["the " + aloud(t) for t in things]
     if len(things) < 2:
         return "".join(things) or "nothing"
     return ", ".join(things[:-1]) + " and " + things[-1]
@@ -80,6 +86,7 @@ class Conversation:
         self.refused = ()      # what they've only just refused, so "go back" can undo it
         self.unsure = 0        # questions they couldn't choose an answer to
         self.guess = None      # the favourite we think we heard, until they say it's right
+        self.lock = nullcontext()  # group calls share an engine, so they take turns
         self.lost = 0          # questions in a row we had to give up on
         self.waiting = None    # what we've asked about the list, like ("add", None)
         self.added = []        # what we just added, so "no, a lamp" can put it right
@@ -90,6 +97,35 @@ class Conversation:
     @property
     def greeting(self):
         return GREETING
+
+    @property
+    def everyone(self):
+        return [self.me, *self.others]
+
+    @property
+    def choices(self):
+        """Answers they can also give with a key or a tap. The first one is key 1."""
+        if self.waiting:
+            return ["yes", "no"] if self.waiting[0] in ("clear", "refuse", "nothing") else []
+        if self.stage == "question":
+            return ["one", "two"]
+        if self.stage == "confirm" or self.guess:
+            return ["yes", "no"]
+        if self.stage == "favourite":
+            return [t for t in self.things if t not in self.engine.cannot[self.me]]
+        if self.stage == "wrap":
+            return ["why is it fair", "no, that's all"]
+        return ["example"] if self.or_example and not self.things else []
+
+    def fits(self, said):
+        """True if these words clearly answer the question we've just asked, and aren't about an earlier one.
+
+        On the website people can read a question, and answer before we've finished saying it.
+        """
+        if not self.choices or re.search(r"\b(?:no wait|wait|sorry|i mean|actually|go back)\b", said.lower()):
+            return False
+        heard = hear(said, self.stage, self.things, self.question, None, self.waiting)
+        return bool(heard) and heard.sure and heard.kind in ("a", "b", "same", "pick", "yes", "no", "done", "why", "example")
 
     # ---- hearing a reply
 
@@ -145,6 +181,7 @@ class Conversation:
 
     def _respond(self, heard, cut_off):
         self.added, self.pausing = [], False
+        guess, self.guess = self.guess, None
         # If we'd asked what to change, that question is over now, unless this was only an aside.
         waiting, self.waiting = self.waiting, None
         if heard.kind in ASIDES or heard.kind in ABOUT:
@@ -162,7 +199,9 @@ class Conversation:
             return self._unclear_change(waiting)
         # Some replies mean the same thing all through the call. The rest depend on where we are.
         anywhere = getattr(self, "_on_" + heard.kind, None)
-        return anywhere(heard) if anywhere else getattr(self, "_at_" + self.stage)(heard)
+        if anywhere:
+            return anywhere(heard)
+        return self._at_favourite(heard, guess) if self.stage == "favourite" else getattr(self, "_at_" + self.stage)(heard)
 
     def _miss(self):
         self.misses += 1
@@ -512,8 +551,7 @@ class Conversation:
 
     # ---- where we are: the one thing they'd hate to lose
 
-    def _at_favourite(self, heard):
-        guess, self.guess = self.guess, None
+    def _at_favourite(self, heard, guess=None):
         if guess and heard.kind == "yes":
             heard = Heard("pick", things=[guess])
         elif guess and heard.kind == "no":
