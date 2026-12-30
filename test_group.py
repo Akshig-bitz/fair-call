@@ -342,7 +342,7 @@ def test_a_whole_group_by_phone(monkeypatch, capsys, numbers):
     dialled = []
     for name, value in {"HOST": "example.test", "AUTH_TOKEN": "secret", "ai": None, "AFTER_BYE": 0.02, "BREATHER": 0.01,
                         "RETRY": 0.01, "speaking_time": lambda text: 0, "TOO_SOON": -1000,
-                        "dial": lambda number, key: dialled.append((number, key))}.items():
+                        "dial": lambda number, key, record: dialled.append((number, key))}.items():
         monkeypatch.setattr(server, name, value)
     last = "012" if numbers == "three phones" else "000"
     people = {"name": "Asha", "number": "+91980000000" + last[0],
@@ -352,7 +352,7 @@ def test_a_whole_group_by_phone(monkeypatch, capsys, numbers):
     with TestClient(server.app) as phone:
         assert phone.post("/start", data=people).status_code == 403
         assert "GROUP" in post(phone, "/start", **people | {"group": ""}).json()["problem"]
-        assert post(phone, "/start", **people).json() == {"calling": ["Asha", "Riya", "Kabir"]}
+        assert post(phone, "/start", **people).json() == {"calling": ["Asha", "Riya", "Kabir"], "demo": ""}
         assert "already" in post(phone, "/start", **people).json()["problem"]
         done, missed = 0, False
         while not server.running["group"].done():

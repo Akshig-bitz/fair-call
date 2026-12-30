@@ -129,10 +129,10 @@ def test_one_person_cannot_use_up_the_line(phone, monkeypatch):
 def test_it_says_what_is_missing(phone, monkeypatch):
     for name in ("TWILIO_AUTH_TOKEN", "TWILIO_ACCOUNT_SID", "TWILIO_NUMBER"):
         monkeypatch.setenv(name, "private")
-    assert phone.get("/").json() == {"fair_call": "running"}
+    assert phone.get("/health").json() == {"fair_call": "running"}
     monkeypatch.setenv("TWILIO_AUTH_TOKEN", " ")
-    assert phone.get("/").json() == {"fair_call": "not ready", "missing": ["TWILIO_AUTH_TOKEN"]}
-    assert "private" not in phone.get("/").text
+    assert phone.get("/health").json() == {"fair_call": "not ready", "missing": ["TWILIO_AUTH_TOKEN"]}
+    assert "private" not in phone.get("/health").text
 
 
 # ---------------------------------------------------------------- going live
