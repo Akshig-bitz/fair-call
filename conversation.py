@@ -86,6 +86,7 @@ class Conversation:
         self.refused = ()      # what they've only just refused, so "go back" can undo it
         self.unsure = 0        # questions they couldn't choose an answer to
         self.guess = None      # the favourite we think we heard, until they say it's right
+        self.loves = None      # their favourite
         self.lock = nullcontext()  # group calls share an engine, so they take turns
         self.lost = 0          # questions in a row we had to give up on
         self.waiting = None    # what we've asked about the list, like ("add", None)
@@ -131,6 +132,13 @@ class Conversation:
         """True if they've started naming things while we're still talking, and it isn't our own voice coming back."""
         heard = hear(said, "things", self.things) if self.stage == "things" else None
         return bool(heard) and heard.kind == "things" and any(t not in saying.lower() for t in heard.things)
+
+    def only_hello(self, said):
+        """True if it's only what people say as they pick up, like "hello?" or "yes?", so it isn't an answer yet."""
+        heard = hear(said, self.stage, self.things, self.question)
+        if heard is None:
+            return len(said.split()) <= 3
+        return heard.kind in ("hello", "hear_me", "still_here", "yes", "unsure", "fragment")
 
     # ---- hearing a reply
 
@@ -412,6 +420,9 @@ class Conversation:
             return self.current()
         self.engine.refuse(self.me, things)
         self.refused, self.previous = tuple(things), None
+        if self.loves in things and not self.asked:  # nobody loves what they can't take, so we'd misheard one of the two
+            self.engine.undo(self.me)
+            self.stage, self.loves = "favourite", None
         return self._ask_on("Okay, then I'll split it between the others." if everything else
                             f"Okay, I'll make sure you don't get {self._the(things)}.")
 
@@ -565,8 +576,9 @@ class Conversation:
                 self.guess = heard.things[0]
                 return f"Did you say {listing(heard.things)}?"
             self._understood()
-            self._differ(heard.things[0])
-            self.engine.favourite(self.me, heard.things[0])
+            self.loves = heard.things[0]
+            self._differ(self.loves)
+            self.engine.favourite(self.me, self.loves)
             return self._next(f"{listing(heard.things).capitalize()}, okay.")
         if heard.kind == "why":
             return "It tells me what matters most to you. " + self.current()
@@ -776,7 +788,8 @@ class Conversation:
                 lines.append(f"{reason['other']} has nothing you said you could take.")
             elif told:
                 lines.append(f"With {reason['other']}, I know that because you'd pick {told}.")
-            elif len(self.split[reason["other"]]) == 1:
-                lines.append(f"{reason['other']} only has one thing, so without it there's nothing to envy.")
+            elif reason["kind"] == "single item":
+                you_can = "" if len(self.split[reason["other"]]) == 1 else " you could take"
+                lines.append(f"{reason['other']} only has one thing{you_can}, so without it there's nothing to envy.")
         lines.append("The others answered questions too, and it's fair by their answers as well.")
         return " ".join(lines)

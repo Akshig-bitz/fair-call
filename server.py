@@ -57,6 +57,7 @@ ANSWERING = {"turnMinSilence": 700, "speechTimeout": 2200, "reportInputDuringAge
 
 # All in seconds.
 QUIET = float(os.getenv("QUIET_SECONDS", "12"))  # silence before we ask if they're still there
+SOON = 8        # after a quick question we ask again sooner: short answers sometimes get lost on the line
 PAUSING = 15    # extra silence when they've asked us to wait
 AFTER_BYE = 2   # how long we stay on the line after the goodbye
 TOO_SOON = 1.2  # words this soon after our reply can't be an answer to it: they're finishing their sentence
@@ -73,6 +74,9 @@ LONGEST_CALL = 600  # after this we stop waiting to hear that a call is over
 ACCENTS = {"+91": "en-IN", "+44": "en-GB", "+61": "en-AU", "+64": "en-NZ",
            "Asia/Calcutta": "en-IN", "Asia/Kolkata": "en-IN", "Europe/London": "en-GB", "Australia/": "en-AU",
            "Pacific/Auckland": "en-NZ"}
+
+# Things people say in these calls. The recogniser listens out for them, and for the names of their things.
+SAYINGS = ["can't take", "why is it fair"]
 
 passes = {}  # one-time passes, so only calls we answered can open the live line
 today = {"date": None, "calls": 0, "callers": Counter()}
@@ -343,7 +347,7 @@ class Line:
         self.began = None     # when they started the sentence they're in now
         self.latest = 0       # when we last heard a word of it
         self.talking = 0      # we're talking until about then
-        self.nudges = self.noises = 0
+        self.nudges = self.noises = self.hellos = 0
         self.deadline = 0     # if nothing happens by then, it's our turn to do something
         self.reader = None
 
@@ -373,7 +377,9 @@ class Line:
             return AFTER_BYE
         if self.cut:  # long enough for Twilio to send their words, if there were any
             return self.patience["speechTimeout"] / 1000 + 1
-        return QUIET + (PAUSING if self.call.pausing else 0)
+        if self.call.pausing:
+            return QUIET + PAUSING
+        return QUIET if self.nudges or self.call.stage in ("things", "wrap") else min(QUIET, SOON)
 
     async def run(self):
         # If Twilio doesn't accept one of these, it says so and the call carries on without it.
@@ -476,6 +482,11 @@ class Line:
     async def answer(self, words, pressed=False):
         """Work out a reply to what they said, and say it."""
         cut = self.cut or {}
+        if cut and self.replied is None and self.hellos < 2 and not pressed and self.call.only_hello(words) and (
+                missed_question(self.text, cut.get("utteranceUntilInterrupt"))):
+            if self.screen:
+                self.screen.heard(self.call.me, words)
+            return await self.pick_up(hello=True)
         # We hear about a sentence once it's over, so if we missed the start, work back from its length.
         began = self.began or time.monotonic() - 0.35 * len(words.split()) - self.patience["turnMinSilence"] / 1000
         clear = pressed or self.reads and self.call.fits(words)
@@ -501,7 +512,7 @@ class Line:
         if not text:
             return self.wait(self.quiet())  # they were only saying goodbye too
 
-        hints = list(dict.fromkeys(self.call.things + EXPECT))[:50]
+        hints = list(dict.fromkeys(self.call.things + SAYINGS + EXPECT))[:50]
         if hints != self.hints:  # tell the speech recogniser which words to expect
             self.hints = hints
             await self.send(type="hints", hints=",".join(hints))
@@ -527,12 +538,16 @@ class Line:
                 self.picture["took"] = took(self.call.heard, choices)
         return text
 
-    async def pick_up(self):
-        """A noise cut us off, not the caller. Carry on from that sentence."""
-        self.noises += 1
-        if self.noises == 2:  # it's a noisy place, so stop letting sounds cut us off
-            await self.send(type="config", session={"interruptible": "dtmf"})
+    async def pick_up(self, hello=False):
+        """A noise or a "hello?" cut us off, not an answer. Carry on from that sentence."""
         text = left_to_say(self.text, self.cut.get("utteranceUntilInterrupt"))
+        if hello:
+            self.hellos += 1
+            text = text if text == self.text else f"Hi! {text}"
+        else:
+            self.noises += 1
+            if self.noises == 2:  # it's a noisy place, so stop letting sounds cut us off
+                await self.send(type="config", session={"interruptible": "dtmf"})
         self.cut = self.began = self.replied = None
         await self.say(text)
 
@@ -548,7 +563,8 @@ class Line:
         if self.nudges > 2:
             self.call.done = True
             return await self.say("I can't hear anyone, so I'll hang up now. Take care.")
-        await self.say("Are you still there? " + self.call.current())
+        lost = self.nudges == 1 and self.call.stage != "things"
+        await self.say(("Sorry, I may have missed that. " if lost else "Are you still there? ") + self.call.current())
 
 
 if __name__ == "__main__":

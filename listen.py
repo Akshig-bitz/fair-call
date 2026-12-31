@@ -550,7 +550,9 @@ def understand(text, question, things=()):
     if len(ends) > 1 and len(mentioned(ends[-1], sides)) == 1 and mentioned(" ".join(ends[:-1]), sides):
         text = ends[-1]  # also "I have my own fridge, so the cooler"
     text = re.sub(r"^\W*(?:no,? )?not (?:the |a )?([^,]+), ([^,]+)$", r"\2 not \1", text)
-    if re.search(NOT_A_CHOICE, text) or re.search(LOST_VERB, text) or (re.fullmatch(r"no (?!no |the )[a-z ]+[.!]?", text) and mentioned(text, sides)):
+    text = re.sub(CANT_LOSE, "keep", text)
+    if re.search(NOT_A_CHOICE, text) or refusal(text, things or sides, UNABLE) or (
+            re.fullmatch(r"no (?!no |the )[a-z ]+[.!]?", text) and mentioned(text, sides)):
         return None  # "no cooler" could be "no, the cooler" or "not the cooler", so ask
     # "The dining table" is not an answer to "the lamp, or the desk?", however alike they are.
     if any(t not in sides for t in mentioned(text, things)):
@@ -596,17 +598,14 @@ def understand(text, question, things=()):
 
 def which_item(text, items):
     """For 'which one would you hate to lose?'. Returns an item, a command, or None."""
-    text = clean(text)
-    # "I can't live without the fridge" names the fridge, whatever the "can't" says.
-    text = re.sub(r"\b(can'?t|cannot|don'?t|wouldn'?t|couldn'?t|never|not) (want to |wanna |bear to |stand to )?"
-                  r"(lose|live without|do without|give up|let go( of)?|part with)\b", "keep", text)
+    text = re.sub(CANT_LOSE, "keep", clean(text))
     command = _command(text)
     if command:
         return command
     ends = re.split(SECOND_THOUGHTS, text)
     if len(ends) > 1 and len(mentioned(ends[-1], items)) == 1:
         text = ends[-1]
-    if re.search(r"\b(not|don'?t|except|but)\b", text) or re.search(SOMEONE_ELSE, text):
+    if re.search(r"\b(not|don'?t|except|but)\b|" + UNABLE, text) or re.search(SOMEONE_ELSE, text):
         return None
     found = mentioned(text, items)
     return found[0] if len(found) == 1 else None
@@ -614,11 +613,22 @@ def which_item(text, items):
 
 # ---------------------------------------------------------------- "I can't take that"
 
-CANT_TAKE = (r"\b(?:can'?t|cannot|can not|couldn'?t|won'?t be able to|unable to|not able to) (?:really |even )?(?:take|carry|use|fit|move|"
+UNABLE = (r"\b(?:can'?t|cannot|can not|couldn'?t|could not|(?:won'?t|will not)(?: be able to)?|unable to|not able to|"
+          r"not going to)\b")
+# "I can't live without the fridge" names the fridge because they want it, whatever the "can't" says.
+CANT_LOSE = (r"\b(?:can'?t|cannot|can not|couldn'?t|could not|won'?t|will not|wouldn'?t|would not|don'?t|do not|never|not|unable to)"
+             r"(?: (?:really|even|ever|be able to|want to|wanna|bear to|stand to|afford to|like to))* (?:(?:\w+ ){1,3}without|lose|losing|"
+             r"give (?:up|away)|giving (?:up|away)|let go(?: of)?|part with|leave|spare|miss|resist|say no to|wait (?:to|for))\b")
+CANT_TAKE = (r"\b(?:can'?t|cannot|can not|couldn'?t|could not|won'?t be able to|will not be able to|unable to|not able to) "
+             r"(?:really |even )?(?:take|carry|use|fit|move|"
              r"bring|transport|shift|manage|store|accommodate|ride|drive|operate)\b(?! without)|\b(?:won'?t|will not|doesn'?t|does not) fit\b|"
              r"\bno (?:space|room|place|use) (?:for|of)\b|\bof no use\b|\bnever use\b|\bdon'?t (?:know how to )?(?:use|ride|drive)\b")
-# These could be about wanting it less, so we check first.
-LOST_VERB = r"\b(?:can'?t|cannot|can not) (?=(?:the|a|an|my|that|this)\b)"  # "I can't the sofa": the line lost a word
+# These could be something else, so we check first.
+# "I can't the sofa", or "I can't speak to sofa": the line lost a word, or garbled it.
+LOST_VERB = UNABLE + (r"(?! (?:(?:decide|choose|select|hear|say|tell|remember|understand|believe|compare|explain|help|stop|wait|"
+                      r"be)\b|pick (?:between|one|any)\b|think (?:of|about)\b))")
+CAN_TAKE = (r"\bi can (?:really |even )?(?:take|carry|bring|fit|move|transport|shift)\b"
+            r"(?! (?:only|just|any|every|all|both|whatever))(?!.*\bonly\b)")  # the end of "can't" is easy to lose
 MAY_NOT_WANT = (LOST_VERB + "|"
                 r"\b(?:don'?t|do not) (?:want|need)(?! to\b)|\balready (?:have|got|own)\b|\bhave my own\b|\bnot for me\b|\buseless\b|"
                 r"\bwhat will i do with\b|\btoo (?:big|heavy|bulky|old)\b|\b(?:don'?t|do not) give (?:me|it to me)\b")
@@ -784,10 +794,12 @@ def hear(said, stage, things=(), question=None, previous=None, waiting=None, add
             return Heard("never_mind")
         waiting = None
     if stage in ("cannot", "favourite", "question", "wrap", "agree") and not waiting:
-        refused = refusal(text, things, CANT_TAKE)
-        maybe = [] if refused or stage == "question" else refusal(text, things, MAY_NOT_WANT)
-        if refused or maybe:
-            return Heard("refuse", things=refused or maybe, how="" if refused or stage == "cannot" else "maybe")
+        kept = re.sub(CANT_LOSE, "keep", text)
+        refused = refusal(kept, things, CANT_TAKE) or (refusal(kept, things, MAY_NOT_WANT) if stage == "cannot" else [])
+        maybe = refused or (refusal(kept, things, MAY_NOT_WANT) if stage != "question" else []) or (
+            refusal(kept, things, CAN_TAKE) if stage in ("cannot", "favourite") else [])
+        if maybe:
+            return Heard("refuse", things=maybe, how="" if refused else "maybe")
 
     # "I want the study table" is about who gets it, even if we've just asked what to change on the list.
     wanted = mentioned(text, things) if waiting and re.search(WANTS, text) and "list" not in text else []
@@ -805,6 +817,8 @@ def hear(said, stage, things=(), question=None, previous=None, waiting=None, add
                 return Heard(meant)
 
     edit = edits_in(text, things, editing, added, waiting)
+    if edit and stage == "question" and refusal(re.sub(CANT_LOSE, "keep", text), things, LOST_VERB):
+        edit = None  # "I can't take off the sofa" is about taking it, not about the list
     if things and re.search(READ_LIST, text) and not (edit and (edit.remove or edit.add)):
         return Heard("read_list")
     if edit and stage == "things" and edit.kind == "edit" and not edit.remove and not edit.missing:
@@ -886,7 +900,7 @@ def _choosing(text, things, question, previous):
         return Heard("which", things=both) if two else None
     if re.search(YES, text) or re.search(NO, text):
         return Heard("yes" if re.search(YES, text) else "no")
-    item = garbled(text, things)
+    item = None if re.search(UNABLE, text) else garbled(text, things)
     return Heard("pick", things=[item], close=True) if item else None
 
 
@@ -902,7 +916,7 @@ def _answering(text, things, question, previous):
         earlier = mentioned(corrects[1] or corrects[2], sorted(previous.a | previous.b))
         if earlier:
             return Heard("undo", things=earlier)  # "no, I said the lamp", about the question before
-    unwanted = refusal(text, things, MAY_NOT_WANT) if meant is None else []
+    unwanted = refusal(re.sub(CANT_LOSE, "keep", text), things, MAY_NOT_WANT) if meant is None else []
     if unwanted:  # "I don't want the fridge, give me the cooler" is an answer. "I don't want the fridge" may be more
         others = [t for t in mentioned(text, question.a | question.b) if t not in unwanted]
         for side, against in ((question.a, question.b), (question.b, question.a)):
@@ -919,6 +933,8 @@ def _answering(text, things, question, previous):
                      close=bool(named) and not any(clearly(text, t) for t in named))
     if re.search(LIST_IS_FINE, text):
         return Heard("list_ok")
+    if re.search(UNABLE, text):
+        return None  # "I can't..." is never a choice, however close the rest sounds
     item = garbled(text, things or sorted(question.a | question.b))
     side = ("a" if item in question.a else "b") if item in question.a | question.b else closer(text, question)
     return Heard(side, close=True) if side else None
@@ -994,8 +1010,9 @@ def _agreeing(text, things, question, previous):
 
 def _refusing(text, things, question, previous):
     """We asked if there's anything they can't take, or don't want."""
+    text = re.sub(CANT_LOSE, "keep", text)
     named = mentioned(text, things)
-    fine = re.search(r"\b(?:can|will) (?:take|use|carry|manage)\b|\b(?:want|like|love|need|okay|ok|fine|good|no problem)\b", text)
+    fine = re.search(r"\b(?:can|will) (?:take|use|carry|manage)\b|\b(?:want|like|love|need|keep|okay|ok|fine|good|no problem)\b", text)
     if named and (not fine or re.search(r"\b(?:except|apart from|other than|besides|not)\b", text)):
         about = {w for t in named for w in t.split()} | {"except", "apart", "besides"}
         extra = [w for w in re.findall(r"[a-z']+", text) if singular(w) not in about and w not in about | TALK]
