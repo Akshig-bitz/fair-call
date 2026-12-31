@@ -50,9 +50,10 @@ app.mount("/site", website.Files(directory=website.SITE))
 ai = from_settings()
 
 # How long a pause must be before we decide the caller has finished, in milliseconds.
-# People stop to think while listing things, so we wait longer there.
-LISTING = {"turnMinSilence": 1800, "speechTimeout": 4000}
-ANSWERING = {"turnMinSilence": 700, "speechTimeout": 2200}
+# People stop to think while listing things, so we wait longer there. They also start
+# while we're still talking, so we ask to hear about that too.
+LISTING = {"turnMinSilence": 1800, "speechTimeout": 4000, "reportInputDuringAgentSpeech": "any"}
+ANSWERING = {"turnMinSilence": 700, "speechTimeout": 2200, "reportInputDuringAgentSpeech": "dtmf"}
 
 # All in seconds.
 QUIET = float(os.getenv("QUIET_SECONDS", "12"))  # silence before we ask if they're still there
@@ -341,6 +342,7 @@ class Line:
         self.cut_off = False  # they answered before hearing our last question
         self.began = None     # when they started the sentence they're in now
         self.latest = 0       # when we last heard a word of it
+        self.talking = 0      # we're talking until about then
         self.nudges = self.noises = 0
         self.deadline = 0     # if nothing happens by then, it's our turn to do something
         self.reader = None
@@ -380,7 +382,8 @@ class Line:
                 "code": self.accent, "transcriptionProvider": "Deepgram", "speechModel": "nova-3-general",
                 "hints": ",".join(EXPECT)})
         # On a bad line they can press 1 or 2 instead of speaking.
-        await self.send(type="config", session={"dtmfDetection": True, "reportInputDuringAgentSpeech": "dtmf"})
+        early = (LISTING if self.call.stage == "things" else ANSWERING)["reportInputDuringAgentSpeech"]
+        await self.send(type="config", session={"dtmfDetection": True, "reportInputDuringAgentSpeech": early})
         if self.screen:
             self.picture = self.draw()
             self.screen.press = lambda number: self.inbox.put_nowait({"type": "dtmf", "digit": number})
@@ -424,6 +427,7 @@ class Line:
     async def receive(self, message):
         kind, name = message.get("type"), message.get("name")
         if kind == "interrupt":  # a sound cut us off: Twilio has already stopped talking
+            self.talking = 0
             if belongs(message.get("utteranceUntilInterrupt") or "", self.text):
                 self.cut = self.cut or message
                 self.wait(self.quiet())
@@ -436,6 +440,8 @@ class Line:
         elif kind == "info" and name in ("agentSpeaking", "clientSpeaking"):
             # While either side is talking, never ask "are you still there?"
             talking = str(message.get("value")).lower() in ("on", "true", "start", "started")
+            if name == "agentSpeaking":
+                self.talking = time.monotonic() + speaking_time(self.text) + 3 if talking else 0
             if self.screen:
                 self.screen.show("talking", who="us" if name == "agentSpeaking" else self.call.me, on=talking)
             if not (talking and self.call.done):
@@ -451,6 +457,8 @@ class Line:
         """They're talking, or have just finished."""
         now = time.monotonic()
         noise = only_noise(words) or our_echo(words, self.text)
+        if self.call.stage == "things" and now < self.talking and not self.call.lists(words, self.text):
+            noise = True  # a "hello" or our own voice, not a list
         if finished and noise:
             self.began = None
             self.wait(self.quiet())
