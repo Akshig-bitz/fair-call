@@ -226,9 +226,12 @@ function hearLane(news) {
     lane.you.textContent = "";
     if (news.now.people) draw(news.now);
   } else if (news.words) {
-    lane.you.textContent = news.words;
+    lane.you.textContent = spelled(news.words);
   }
 }
+
+/* The speech recogniser writes "the 1 that keeps food cold". */
+const spelled = (words) => words.replace(/\b1\b(?![.,]?\d)/g, "one");
 
 function watch(key, waiting = 0) {
   const socket = (page.socket = new WebSocket(`${location.origin.replace("http", "ws")}/watch/${key}`));
@@ -253,7 +256,7 @@ function watch(key, waiting = 0) {
       say(news.words, news.now);
       status("Fair Call is talking");
     } else if (news.type === "hearing" || news.type === "heard") {
-      $("you").textContent = `${news.who}: ${news.words}`;
+      $("you").textContent = `${news.who}: ${spelled(news.words)}`;
       $("you").classList.toggle("done", news.type === "heard");
       status(news.type === "heard" ? "Thinking" : "Listening");
     } else if (news.type === "talking") {

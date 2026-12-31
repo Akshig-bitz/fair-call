@@ -52,7 +52,7 @@ ai = from_settings()
 # How long a pause must be before we decide the caller has finished, in milliseconds.
 # People stop to think while listing things, so we wait longer there. They also start
 # while we're still talking, so we ask to hear about that too.
-LISTING = {"turnMinSilence": 1800, "speechTimeout": 4000, "reportInputDuringAgentSpeech": "any"}
+LISTING = {"turnMinSilence": 1800, "speechTimeout": 3000, "reportInputDuringAgentSpeech": "any"}
 ANSWERING = {"turnMinSilence": 700, "speechTimeout": 2200, "reportInputDuringAgentSpeech": "dtmf"}
 
 # All in seconds.

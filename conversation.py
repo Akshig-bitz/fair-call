@@ -574,7 +574,8 @@ class Conversation:
             # This one answer says a lot, so check it if the line made it unclear.
             if (heard.close or heard.by_ai) and heard.things[0] != guess:
                 self.guess = heard.things[0]
-                return f"Did you say {listing(heard.things)}?"
+                asks = "Do you mean" if heard.by_ai else "Did you say"  # they may have described it: "the one that keeps food cold"
+                return f"{asks} {listing(heard.things)}?"
             self._understood()
             self.loves = heard.things[0]
             self._differ(self.loves)

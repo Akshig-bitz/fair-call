@@ -512,6 +512,17 @@ def test_the_ai_cannot_overrule_the_sound():
     assert call._understand("the thing for tea").kind == "b"     # a description is what the AI is for
 
 
+def test_a_favourite_they_describe():
+    class Guesser:
+        def hear(self, *_):
+            return Heard("pick", things=["fridge"], by_ai=True)
+    call = Conversation(Guesser(), seed=1)
+    for said in ["a fridge, a sofa and a lamp", "yes"]:
+        call.reply(said)
+    assert call.reply("The 1 that keeps food cold.") == "Do you mean the fridge?"
+    assert call.reply("yes").startswith("The fridge, okay.")
+
+
 @pytest.mark.parametrize("said", ["theek", "not sure", "one sec", "which", "hmm", "no idea", "the other", "come again",
                                   "a watch", "good question", "my mom", "say again", "too hard", "the bridge is far from here"])
 def test_other_short_replies_are_not_an_item(said):
