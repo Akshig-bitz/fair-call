@@ -13,7 +13,8 @@ what the others said.
 **Try it:** press "Talk to it now" on
 [fair-call-production.up.railway.app](https://fair-call-production.up.railway.app),
 or ring +1 318 591 1683. You're the only real person on that call. Two pretend
-flatmates, Riya and Kabir, answer in the background.
+flatmates, Riya and Kabir, answer in the background. Their favourite things are
+always different from yours.
 
 ## With real people
 
