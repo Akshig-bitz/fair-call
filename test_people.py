@@ -6,6 +6,7 @@ import random
 
 import pytest
 
+from conversation import Conversation
 from engine import Question
 from group import Group, GroupCall, Person
 from listen import hear, names_in
@@ -115,6 +116,31 @@ def test_people_are_told_it_is_not_a_scam():
 
 
 # ---------------------------------------------------------------- "I can't take that"
+
+def test_cannot_never_means_they_want_it():
+    """On a real call, "I can't take the sofa" reached us as "I can't speak to sofa", and we took it for their favourite."""
+    question = Question("You", frozenset(["sofa"]), frozenset(["cooler"]))
+    for start in ("I can't", "I cannot", "I said I can't", "I won't", "I couldn't", "I'm not able to", "I won't be able to"):
+        for verb in ("speak to", "take", "take off", "taste", "think", "bake", "pay", "", "t", "keep", "get", "fit", "be"):
+            for end in ("", ". I'm going by the train."):
+                said = f"{start} {verb} sofa{end}".replace("  ", " ")
+                heard = hear(said, "favourite", LIST)
+                assert not heard or heard.kind == "refuse" and heard.things == ["sofa"], said
+                heard = hear(said, "question", LIST, question)
+                assert not heard or heard.kind == "refuse", said
+    for said in ("I can't live without the sofa", "I can't sleep without the sofa", "I won't give up the sofa",
+                 "I can't afford to lose the sofa", "I can't wait to get the sofa"):
+        assert hear(said, "favourite", LIST).kind == "pick" and hear(said, "question", LIST, question).kind == "a", said
+    assert hear("I can take the sofa", "favourite", LIST).how == "maybe"  # it's easy to lose the end of "can't"
+
+
+def test_a_favourite_they_cannot_take_was_misheard():
+    call = Conversation(seed=1)
+    for said in ("a sofa, a fridge, a cycle, a kettle, a desk, and a lamp", "yes", "the sofa"):
+        call.reply(said)
+    assert "most hate to lose?" in call.reply("I said I can't take the sofa. I'm going by the train.")
+    assert call.engine.cannot["You"] == {"sofa"} and not call.engine.facts["You"]
+    assert "The fridge, okay" in call.reply("the fridge")
 
 @pytest.mark.parametrize("stage,said,things,how", [
     ("cannot", "the fridge", ["fridge"], ""), ("cannot", "sofa won't fit in my room", ["sofa"], ""),

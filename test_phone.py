@@ -99,6 +99,7 @@ def test_it_listens_for_the_right_words(line):
     assert "fan" in accent["language"]["hints"].split(",")
     line.hears("a saxophone, a fridge and a drum")
     hints = next(s for s in line.settings if s["type"] == "hints")["hints"].split(",")
+    assert "can't take" in hints
     assert hints[:3] == ["saxophone", "fridge", "drum"] and "fan" in hints and len(hints) <= 50
     line.send("error", description="that setting was refused")  # and the call carries on
     assert "most hate to lose" in line.hears("yes")
@@ -183,6 +184,18 @@ def test_a_sentence_in_two_halves(line, monkeypatch):
     assert "rather end up with" in line.says()
 
 
+def test_saying_hi_does_not_lose_the_introduction(line):
+    """On a real call, "Hi." cut us off, and the caller never heard who we are, or who Riya and Kabir are."""
+    line.send("interrupt", utteranceUntilInterrupt="Hi, this is Fair Call. I'm an", durationUntilInterruptMs=1800)
+    assert line.hears("Hi.").startswith("Hi! I'm an automated helper, and I split things")
+    line.send("interrupt", utteranceUntilInterrupt="Hi! I'm an automated helper, and I split things so nobody feels "
+                                                   "cheated. Let's say", durationUntilInterruptMs=4000)
+    assert line.hears("hello?").startswith("Hi! Let's say you're moving out")
+    line.send("interrupt", utteranceUntilInterrupt="Hi! Let's say", durationUntilInterruptMs=900)
+    assert "Nice to meet you" in line.hears("hello?")  # a third time, so stop starting over
+    assert "the sofa, the fridge and the lamp. Right?" in line.hears("a sofa, a fridge and a lamp")
+
+
 def test_a_list_that_starts_while_we_are_talking(line):
     def talking(on):
         line.send("info", name="agentSpeaking", value="on" if on else "off")
@@ -239,9 +252,18 @@ def test_silence_after_the_result(line, monkeypatch):
         reply = line.hears("the first one")
     monkeypatch.setattr(server, "QUIET", 0.05)
     assert "What should I change?" in line.hears("I want to change something")
-    assert "still there" in line.says()  # we asked them something, so don't hang up on them
+    assert "may have missed that" in line.says()  # we asked them something, so don't hang up on them
     line.hears("never mind")
     assert "Goodbye" in line.says() and line.says() == "(hangs up)"
+
+
+def test_a_lost_answer_is_asked_for_again_soon(line, monkeypatch):
+    """Twice on a real call, "the lamp" never reached us. Then there was silence for 12 seconds."""
+    monkeypatch.setattr(server, "SOON", 0.05)
+    question = line.hears("example", "the desk").split(". ")[-1]
+    again = line.says()
+    assert again.startswith("Sorry, I may have missed that. So, the ")
+    assert all(thing in again for thing in re.findall(r"the \w+", question))
 
 
 def test_never_talks_over_someone_mid_sentence(line, monkeypatch):
