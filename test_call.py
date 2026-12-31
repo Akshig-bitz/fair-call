@@ -59,6 +59,19 @@ def test_own_things_end_in_a_fair_split(seed):
     assert truly_fair(call.split, {YOU: taste, **{name: call.tastes[name] for name in FLATMATES}})
 
 
+@pytest.mark.parametrize("seed", range(6))
+def test_the_flatmates_have_other_favourites(seed):
+    call = ready("fridge, sofa, study table and cycle", seed=seed)
+    for favourite in ("fridge", "sofa", "cycle"):  # the caller changes their mind twice
+        call.reply(f"the {favourite}")
+        for name in FLATMATES:
+            taste = call.tastes[name]
+            assert max(taste, key=taste.get) != favourite
+            assert all(sum(taste[t] for t in f.better) >= sum(taste[t] for t in f.worse) for f in call.engine.facts[name])
+        while call.stage != "favourite":
+            call.reply("go back")
+
+
 def test_after_the_result():
     call = finished_call()
     assert "By fair I mean" in call.reply("yes please")
@@ -95,12 +108,24 @@ def test_small_talk_never_counts_as_an_answer():
 
 
 def test_comparing_sets_is_explained_once():
-    call = ready("a fan, a lamp, a sofa, a desk, a study table and a rug", seed=3)
+    call = ready("a fan, a lamp, a sofa, a desk, a study table and a rug", seed=21)  # this one compares three
     taste = dict(zip(call.things, [5, 9, 20, 14, 30, 4]))
     heard, reply = [], call.reply
     call.reply = lambda said: heard.append(reply(said))
     finish(call, taste)
     assert sum("small sets" in h for h in heard) == 1
+
+
+def test_the_question_always_comes_last():
+    """People answer as soon as they hear a question, so anything we say after it gets lost, and so does their answer."""
+    said = ["yes", "no", "hello", "what", "blah", "a fridge", "a fridge, a sofa and a lamp", "example", "go back", "why",
+            "a sofa, a fridge, a cycle, a kettle, a lamp, a desk, a tv, a bed, a fan, a rug and a chair", "add a chair",
+            "change the list", "clear the list", "I can't take the fridge", "I can't take anything", "never mind",
+            "5000 rupees", "the first one", "the second one", "swap", "bye"]
+    for seed in range(100):
+        r, call = random.Random(seed), Conversation(seed=seed)
+        for reply in [call.greeting] + [call.reply(r.choice(said)) for _ in range(12)]:
+            assert "?" not in reply or reply.endswith("?"), reply
 
 
 # ---------------------------------------------------------------- understanding lists

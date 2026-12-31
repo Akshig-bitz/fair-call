@@ -62,6 +62,25 @@ def everyone(group, taste, at_once=False, **options):
     return count
 
 
+def test_the_question_always_comes_last():
+    """The same promise as in test_call.py, for everything we say in a group."""
+    odd = ["no", "hello", "what", "blah", "why", "I can't take the sofa", "I'm busy", "wrong number", "who is this?",
+           "but I want the fridge", "that's not fair", "actually, I can't take the lamp", "never mind", "bye"]
+    for seed in range(25):
+        r, group = random.Random(seed), new_group()
+        taste = tastes(group, seed)
+        while people := group.next_calls():
+            name = people[0].name
+            call = GroupCall(group, name, seed=seed)
+            reply = call.greeting
+            for _ in range(20):
+                assert "?" not in reply or reply.endswith("?"), reply
+                if call.done:
+                    break
+                reply = call.reply(r.choice(odd) if r.random() < 0.15 else answer(call, taste[name]))
+            group.finish(name, call)
+
+
 # ---------------------------------------------------------------- the result
 
 @pytest.mark.parametrize("at_once", [False, True])

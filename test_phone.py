@@ -183,6 +183,23 @@ def test_a_sentence_in_two_halves(line, monkeypatch):
     assert "rather end up with" in line.says()
 
 
+def test_a_list_that_starts_while_we_are_talking(line):
+    def talking(on):
+        line.send("info", name="agentSpeaking", value="on" if on else "off")
+
+    assert line.settings[-1]["session"]["reportInputDuringAgentSpeech"] == "any"
+    talking(True)
+    for said in ("hello", "yes", "what you all need to share"):  # greetings, and our own voice coming back
+        line.send("prompt", voicePrompt=said, last=True)
+    line.send("prompt", voicePrompt="a sofa and", last=False)
+    assert "So far I have the sofa and the fridge" in line.hears("a sofa and a fridge")
+    line.send("prompt", voicePrompt="so far I have the sofa and the fridge", last=True)  # our own voice again
+    assert "the sofa, the fridge and the lamp. Right?" in line.hears("and a lamp")
+    assert {"type": "config", "session": server.ANSWERING} in line.settings  # from here on, only once we've finished
+    talking(False)
+    assert "most hate to lose" in line.hears("yes")
+
+
 def test_answering_before_the_question(line):
     line.hears("example")
     line.send("interrupt", utteranceUntilInterrupt="Okay, let's say it's the", durationUntilInterruptMs=1500)
