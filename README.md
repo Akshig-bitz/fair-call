@@ -10,6 +10,8 @@ what the others said.
 
 ![The website, with a quilt where every patch is one way to split six things between three people](site/preview.jpg)
 
+**Watch it:** [a real call, in under three minutes](https://youtu.be/kHF9ZaCEzpk).
+
 **Try it:** press "Talk to it now" on
 [fair-call-production.up.railway.app](https://fair-call-production.up.railway.app),
 or ring +1 318 591 1683. You're the only real person on that call. Two pretend
