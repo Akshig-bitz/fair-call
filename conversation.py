@@ -29,7 +29,7 @@ MOST_QUESTIONS = 14
 
 GREETING = ("Hi, this is Fair Call. I'm an automated helper, and I split things so nobody feels cheated. "
             "Let's say you're moving out, and I'll play your two flatmates, Riya and Kabir. "
-            "So, what do you all need to share? Or say example, and I'll pick.")
+            "So, tell me what you all need to share, or just say example.")
 ANYTHING_ELSE = "Want to hear why it's fair, or change anything?"
 NODS = ["Got it.", "Okay.", "Makes sense.", "Alright.", "Good to know."]
 OPENERS = ["Would you rather have", "And what about", "How about", "Which would you pick,"]
@@ -126,6 +126,11 @@ class Conversation:
             return False
         heard = hear(said, self.stage, self.things, self.question, None, self.waiting)
         return bool(heard) and heard.sure and heard.kind in ("a", "b", "same", "pick", "yes", "no", "done", "why", "example")
+
+    def lists(self, said, saying):
+        """True if they've started naming things while we're still talking, and it isn't our own voice coming back."""
+        heard = hear(said, "things", self.things) if self.stage == "things" else None
+        return bool(heard) and heard.kind == "things" and any(t not in saying.lower() for t in heard.things)
 
     # ---- hearing a reply
 
@@ -256,8 +261,7 @@ class Conversation:
 
     def _on_hello(self, heard):
         if self.stage == "things" and not self.things:
-            return ("Hi there! Nice to meet you. So, what do you all need to share? "
-                    "For example, a fridge, a sofa and a lamp.")
+            return "Hi there! Nice to meet you. Tell me what you all need to share, like a fridge, a sofa and a lamp."
         return "Hi, I'm still here. " + self.current()
 
     def _on_hear_me(self, heard):
@@ -348,7 +352,7 @@ class Conversation:
         """We asked what to change and couldn't follow the answer. Ask once more, then move on."""
         if self._miss() == 1:
             self.waiting = waiting
-            return f"Sorry, I didn't catch that. {self.current()} Or say never mind."
+            return f"Sorry, I didn't catch that. You can say never mind. {self.current()}"
         self.misses = 0
         if waiting[0] in ("refuse", "nothing"):
             return "Okay, let's go on. " + self.current()
@@ -502,7 +506,7 @@ class Conversation:
         if extra:
             self.stage = "confirm"
             return (f"{note}That's {len(things)} things, and I can only handle {MOST}, so I've left out "
-                    f"{listing(extra)}. Is that okay? You can also swap one for another.")
+                    f"{listing(extra)}. You can swap one for another. Is that okay?")
         return self._so_far(note.strip())
 
     def _so_far(self, opening=""):
@@ -512,7 +516,7 @@ class Conversation:
         elif self.things:
             text = f"So far I have {listing(self.things)}. I need at least {FEWEST}, so what else is there?"
         else:
-            text = "Which things do you need to share? For example, a fridge, a sofa and a lamp."
+            text = "Tell me the things you need to share, like a fridge, a sofa and a lamp."
         return f"{opening} {text}".strip()
 
     def _show_example(self, opening):
@@ -544,7 +548,6 @@ class Conversation:
         for name in self.others:
             before = self.tastes.get(name, {})
             self.tastes[name] = {t: before.get(t, float(self.rng.exponential())) for t in self.things}
-            self.engine.favourite(name, max(self.things, key=self.tastes[name].get))
         self.stage = "favourite"
         return (f"{opening} I won't tell the others what you pick, and you can change the list any time. "
                 "So, which one would you most hate to lose?")
@@ -562,6 +565,7 @@ class Conversation:
                 self.guess = heard.things[0]
                 return f"Did you say {listing(heard.things)}?"
             self._understood()
+            self._differ(heard.things[0])
             self.engine.favourite(self.me, heard.things[0])
             return self._next(f"{listing(heard.things).capitalize()}, okay.")
         if heard.kind == "why":
@@ -576,6 +580,15 @@ class Conversation:
         if heard.missing:
             return f"I can't find {listing(heard.missing)} on the list. Which of yours would you most hate to lose?"
         return "Sorry, I missed that. Which one thing would you most hate to lose?"
+
+    def _differ(self, favourite):
+        """The pretend flatmates never share the caller's favourite. With real people, that's luck."""
+        for name, taste in self.tastes.items():
+            top, second = sorted(taste, key=taste.get, reverse=True)[:2]
+            if top == favourite:
+                taste[top], taste[second] = taste[second], taste[top]
+                while self.engine.undo(name):
+                    pass  # what they said before was with their old taste
 
     # ---- where we are: "this or that?"
 
@@ -663,6 +676,9 @@ class Conversation:
     def _next(self, opening):
         """Let the pretend flatmates answer, then ask the caller or give the result."""
         self.stage = "question"
+        for name, taste in self.tastes.items():
+            if not self.engine.facts[name]:
+                self.engine.favourite(name, max(taste, key=taste.get))
         while True:
             try:
                 split, q = self.engine.step()
@@ -701,7 +717,7 @@ class Conversation:
         q = self.question
         if q.offer:
             return (f"Imagine you end up with {self._the(q.a)}, and someone else gets {self._the(q.b)}. "
-                    "If you could trade, would you? Just say keep, or swap.")
+                    "If you could trade, would you keep yours, or swap?")
         return f"I'm asking which you'd rather end up with: {self._the(q.a)}, or {self._the(q.b)}?"
 
     # ---- where we are: they've heard the result

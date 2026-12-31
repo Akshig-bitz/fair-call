@@ -322,7 +322,7 @@ class GroupCall(Conversation):
             return self._offer_later("No problem.")
         if not self.reminded:
             self.reminded = True
-            return "Before you go, are you happy with that split? Just say yes or no."
+            return "Before you go, just say yes or no. Are you happy with that split?"
         return self._leave("told", "No problem. Goodbye!")
 
     def _leave(self, outcome, text):
@@ -341,8 +341,8 @@ class GroupCall(Conversation):
         tries = self._miss()
         if tries > 2:
             return self._bad_line()
-        hint = " Say yes or no, or press one for yes and two for no." if tries == 2 else ""
-        return f"Sorry, I didn't catch that. {self.current()}{hint}"
+        hint = "You can say it, or press one for yes and two for no. " if tries == 2 else ""
+        return f"Sorry, I didn't catch that. {hint}{self.current()}"
 
     def _at_who(self, heard):
         if heard.kind == "yes":
@@ -548,7 +548,7 @@ class GroupCall(Conversation):
                                          f"I'll check it with {names(self.others)}, then call you back. Bye for now!")
         self._understood()
         self.stage, self.question = "agree", None
-        return f"{opening} {self._result()} Are you happy with that? You can also ask me why."
+        return f"{opening} {self._result()} You can ask me why. Are you happy with that?"
 
     def _result(self):
         text = super()._result()
@@ -574,7 +574,7 @@ class GroupCall(Conversation):
         else:
             self.wants = tuple(wanted)
             said.insert(0, "I hear you.")
-        return " ".join(said) + " Are you okay with the split as it is? If you'd rather talk it over, just say no."
+        return " ".join(said) + " If you'd rather talk it over, just say no. Are you okay with the split as it is?"
 
     def _at_agree(self, heard):
         mine = self.split[self.me]
